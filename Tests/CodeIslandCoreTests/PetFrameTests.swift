@@ -2,6 +2,16 @@ import XCTest
 @testable import CodeIslandCore
 
 /// Buddy pixel pets: sprite data integrity and per-state frame composition.
+/// The colour most of a pet is drawn in: "B" for the first four pets; 墨笺
+/// (Hermes) has no "B" and is drawn in ink, "K". Picked by count, so a test
+/// that follows the body never force-unwraps a missing key.
+func bodyColor(_ sprite: PetSprite) -> UInt32 {
+    var counts: [Character: Int] = [:]
+    for row in sprite.rows { for ch in row where ch != "." { counts[ch, default: 0] += 1 } }
+    let key = counts.max { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) }!.key
+    return sprite.palette[key]!
+}
+
 final class PetFrameTests: XCTestCase {
     func testEverySpriteIs16x16AndFullyColored() {
         for species in PetSpecies.allCases {
@@ -142,7 +152,7 @@ final class PetLifeTests: XCTestCase {
     func testEachCraftIsItsOwnAndBesideThePet() {
         for species in PetSpecies.allCases {
             let sprite = species.sprite
-            let body = sprite.palette["B"]!
+            let body = bodyColor(sprite)
             let restingXs = PetFrame.pixels(sprite: sprite, state: .idle, t: 0).filter { $0.rgb == body }.map(\.x)
             var loops = Set<String>()
             for work in PetWork.allCases {
@@ -277,7 +287,7 @@ final class PetWorkTests: XCTestCase {
     func testApprovalAndQuestionLookDifferent() {
         for species in PetSpecies.allCases {
             let sprite = species.sprite
-            let body = sprite.palette["B"]!
+            let body = bodyColor(sprite)
             func top(_ px: [PetPixel]) -> Int { px.filter { $0.rgb == body }.map(\.y).min()! }
             let resting = PetFrame.pixels(sprite: sprite, state: .idle, t: 0)
             let approval = PetFrame.pixels(sprite: sprite, state: .attention, t: 0)
