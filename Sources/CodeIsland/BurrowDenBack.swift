@@ -21,6 +21,7 @@ struct BurrowDenBack: View {
     /// Counts the switch's flicks: only the latest one's outcome is shown.
     @State private var loginRequest = 0
     @State private var connected: [String: Bool] = [:]
+    @State private var updatingConnection: String?
     @State private var recording: ShortcutAction?
     @State private var keyMonitor: Any?
     /// Bumped when a shortcut changes, so its keycaps are read again.
@@ -41,7 +42,8 @@ struct BurrowDenBack: View {
     /// The agents Burrow is for, in the den's order.
     static let agents = [
         Agent(source: "claude", label: "Claude"), Agent(source: "codex", label: "Codex"),
-        Agent(source: "opencode", label: "OpenCode"), Agent(source: "google-antigravity", label: "Antigravity"),
+        HermesConnection.available ? Agent(source: "hermes", label: "Hermes") : Agent(source: "opencode", label: "OpenCode"),
+        Agent(source: "google-antigravity", label: "Antigravity"),
     ]
     static let shortcuts: [ShortcutAction] = [.togglePanel, .approve, .deny]
 
@@ -84,7 +86,8 @@ struct BurrowDenBack: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .opacity(soundEnabled ? 1 : 0.35)
+                // No row-wide fade: fading a filled chip left its dark text on
+                // grey, unreadable (Jarvis, 12-02). The chips dim themselves.
                 .disabled(!soundEnabled)
                 row {
                     Text(l10n["burrow_back_login"]).font(Burrow.font(12.5, .semibold)).foregroundStyle(Burrow.ink)
@@ -120,7 +123,7 @@ struct BurrowDenBack: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
-        .onAppear(perform: refresh)
+        .task { await refresh() }
         .task {
             let request = loginRequest
             let enabled = await SettingsManager.launchAtLoginEnabled()
@@ -155,8 +158,8 @@ struct BurrowDenBack: View {
                 .opacity(on ? 1 : 0.6)
             if on, managing == source {
                 HStack(spacing: 4) {
-                    smallButton(L10n.shared["burrow_back_reconnect"], tint: Burrow.ink) { connect(source) }
-                    smallButton(L10n.shared["burrow_back_disconnect"], tint: Burrow.ember) { disconnect(source) }
+                    smallButton(L10n.shared["burrow_back_reconnect"], tint: Burrow.ink) { updateConnection(source, enabled: true) }
+                    smallButton(L10n.shared["burrow_back_disconnect"], tint: Burrow.ember) { updateConnection(source, enabled: false) }
                 }
                 .frame(height: 18)
             } else if on {
@@ -173,7 +176,7 @@ struct BurrowDenBack: View {
                 .buttonStyle(.plain)
                 .help(L10n.shared["burrow_back_manage_help"])
             } else {
-                Button { connect(source) } label: {
+                Button { updateConnection(source, enabled: true) } label: {
                     Text(L10n.shared["burrow_back_connect"])
                         .font(Burrow.font(10.5, .bold))
                         .foregroundStyle(Burrow.onInk)
@@ -184,30 +187,31 @@ struct BurrowDenBack: View {
                 .buttonStyle(.plain)
             }
         }
+        .disabled(updatingConnection != nil || connected[source] == nil)
     }
 
-    private func refresh() {
+    @MainActor private func refresh() async {
         guard shownConnections == nil else { return }
         for agent in Self.agents {
-            connected[agent.source] = ConfigInstaller.isInstalled(source: agent.source)
+            guard updatingConnection != agent.source else { continue }
+            let current = await Task.detached { ConfigInstaller.isInstalled(source: agent.source) }.value
+            if updatingConnection != agent.source, !Task.isCancelled { connected[agent.source] = current }
         }
     }
 
-    /// Connecting is installing the agent's hooks; done again, it repairs them.
-    private func connect(_ source: String) {
-        ConfigInstaller.setEnabled(source: source, enabled: true)
-        withAnimation(Burrow.settle) {
-            managing = nil
-            connected[source] = ConfigInstaller.isInstalled(source: source)
-        }
-    }
-
-    /// Unplugging takes the agent's hooks out: Burrow stops seeing it.
-    private func disconnect(_ source: String) {
-        ConfigInstaller.setEnabled(source: source, enabled: false)
-        withAnimation(Burrow.settle) {
-            managing = nil
-            connected[source] = ConfigInstaller.isInstalled(source: source)
+    private func updateConnection(_ source: String, enabled: Bool) {
+        guard updatingConnection == nil else { return }
+        updatingConnection = source
+        Task { @MainActor in
+            let current = await Task.detached {
+                ConfigInstaller.setEnabled(source: source, enabled: enabled)
+                return ConfigInstaller.isInstalled(source: source)
+            }.value
+            withAnimation(Burrow.settle) {
+                managing = nil
+                connected[source] = current
+                updatingConnection = nil
+            }
         }
     }
 
@@ -289,22 +293,43 @@ struct BurrowDenBack: View {
 }
 
 /// A small on/off word: filled warm white when on, an outline when off.
+/// Disabled (sound muted), it stays readable: no fill, an "on" word in grey
+/// with a grey outline, an "off" word fainter — never dark text on faded grey.
 struct BurrowChip: View {
     let text: String
     @Binding var isOn: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button { withAnimation(Burrow.settle) { isOn.toggle() } } label: {
             Text(text)
                 .font(Burrow.font(11, .semibold))
-                .foregroundStyle(isOn ? Burrow.onInk : Burrow.dim)
+                .foregroundStyle(Self.textColor(isOn: isOn, enabled: isEnabled))
                 .padding(.horizontal, 9)
                 .frame(height: 20)
-                .background(Capsule().fill(isOn ? Burrow.ink : Color.clear))
-                .overlay(Capsule().strokeBorder(isOn ? Burrow.ink : Color.white.opacity(0.18)))
+                .background(Capsule().fill(isOn && isEnabled ? Burrow.ink : Color.clear))
+                .overlay(Capsule().strokeBorder(Self.edgeColor(isOn: isOn, enabled: isEnabled)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    static func textColor(isOn: Bool, enabled: Bool) -> Color {
+        switch (enabled, isOn) {
+        case (true, true): return Burrow.onInk
+        case (true, false): return Burrow.dim
+        case (false, true): return Burrow.dim
+        case (false, false): return Burrow.dim.opacity(0.45)
+        }
+    }
+
+    static func edgeColor(isOn: Bool, enabled: Bool) -> Color {
+        switch (enabled, isOn) {
+        case (true, true): return Burrow.ink
+        case (true, false): return Color.white.opacity(0.18)
+        case (false, true): return Burrow.dim.opacity(0.5)
+        case (false, false): return Color.white.opacity(0.08)
+        }
     }
 }
 

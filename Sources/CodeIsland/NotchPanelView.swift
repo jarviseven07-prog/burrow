@@ -157,18 +157,20 @@ struct NotchPanelView: View {
     /// First launch / no-session state should still render a visible marker so the app
     /// doesn't disappear completely behind the physical notch.
     private var showIdleIndicator: Bool {
-        !isActive && !hideWhenNoSession
+        (!isActive && !hideWhenNoSession) || (!showBar && !appState.completionPets.isEmpty)
     }
     /// Whether the bar content should be visible (respects hideWhenNoSession)
     private var showBar: Bool {
-        isActive && !(hideWhenNoSession && appState.activeSessionCount == 0)
+        appState.showsBurrowBar(hideWhenNoSession: hideWhenNoSession)
     }
     /// The den's back (settings) shows even with nothing else to show
     /// ("hide when no session" and no conversations): the menu bar item
     /// opens it there (health check #22).
-    private var shouldShowExpanded: Bool {
-        (showBar || showIdleIndicator || appState.denShowsSettings) && appState.surface.isExpanded
+    private var canShowContents: Bool {
+        showBar || showIdleIndicator || appState.denShowsSettings || !appState.completionNotices.isEmpty
     }
+
+    private var shouldShowExpanded: Bool { canShowContents && appState.surface.isExpanded }
 
     // MARK: Burrow
 
@@ -177,13 +179,8 @@ struct NotchPanelView: View {
     }
 
     private var burrowCollapsedWidth: CGFloat {
-        if !showBar { return effectiveNotchW + 2 * BurrowEmptyLip.earWidth }
-        let residents = burrowResidents
-        return BurrowLipMetrics.width(
-            notchWidth: effectiveNotchW,
-            left: residents.left.count,
-            right: residents.right.count,
-            hasOverflow: residents.overflow > 0
+        effectiveNotchW + 2 * burrowResidents.collapsedEarWidth(
+            showBar: showBar, hasCompletion: !appState.completionNotices.isEmpty
         )
     }
 
@@ -237,7 +234,7 @@ struct NotchPanelView: View {
     private var collapsedPanelWidth: CGFloat { panelWidth(expanded: false) }
 
     private func panelWidth(expanded: Bool) -> CGFloat {
-        if expanded && (showBar || showIdleIndicator || appState.denShowsSettings) { return expandedPanelWidth }
+        if expanded && canShowContents { return expandedPanelWidth }
         if showBar || showIdleIndicator {
             let prehoverExtra: CGFloat = shouldShowPrehover ? NotchHoverInteraction.prehoverWidthDelta : 0
             return burrowCollapsedWidth + prehoverExtra
@@ -264,11 +261,14 @@ struct NotchPanelView: View {
     /// compact bar elsewhere, or the idle marker.
     private var collapsedLayer: some View {
         Group {
-            if showBar {
-                let residents = burrowResidents
-                BurrowLip(layout: residents,
-                          notchWidth: effectiveNotchW, bandHeight: notchHeight,
-                          hoveredPetId: $hoveredPetId)
+            if showBar || !appState.completionPets.isEmpty {
+                let residents = showBar ? burrowResidents : BurrowLayout(left: [], right: [], overflow: 0)
+                let ear = residents.collapsedEarWidth(showBar: showBar, hasCompletion: !appState.completionPets.isEmpty)
+                let track = CompletionRun.Track(layout: residents, notchWidth: effectiveNotchW, earWidth: ear)
+                CompletionRunLip(run: appState.completionRun,
+                                 pending: appState.completionPets,
+                                 track: track, bandHeight: notchHeight, hasNotch: hasNotch,
+                                 hoveredPetId: $hoveredPetId, isExpanded: { appState.surface.isExpanded })
                 .help(collapsedRecapTooltip)
                 .contentShape(Rectangle())
                 .gesture(
@@ -310,14 +310,10 @@ struct NotchPanelView: View {
     /// The island's silhouette for one state. The expanded height is the
     /// panel as last measured; a new measurement retargets the spring.
     private func islandGeometry(expanded: Bool, measuredHeight: CGFloat? = nil) -> NotchIslandGeometry {
-        NotchIslandGeometry(
-            centerOffset: 0,
-            width: panelWidth(expanded: expanded),
-            height: expanded ? max(measuredHeight ?? expandedHeight, notchHeight) : notchHeight,
-            topExtension: expanded ? 14 : 3,
-            bottomRadius: expanded ? Burrow.denRadius : BurrowLipMetrics.bottomRadius,
-            expanded: expanded
-        )
+        if !expanded { return .collapsed(width: collapsedPanelWidth, height: notchHeight) }
+        return NotchIslandGeometry(centerOffset: 0, width: expandedPanelWidth,
+                                   height: max(measuredHeight ?? expandedHeight, notchHeight),
+                                   topExtension: 14, bottomRadius: Burrow.denRadius, expanded: true)
     }
 
     var body: some View {
@@ -531,7 +527,7 @@ struct NotchPanelView: View {
                             // Start the island's spring before SwiftUI lays out the
                             // panel: committed now, it runs in the render server
                             // while the main thread builds the content.
-                            if let islandDriver, showBar || showIdleIndicator {
+                            if let islandDriver, canShowContents {
                                 islandDriver.update(islandGeometry(expanded: true))
                                 CATransaction.flush()
                             }

@@ -146,6 +146,7 @@ struct BurrowDenHeader: View {
             // Pets are agents, and you can count them beside the notch; once
             // an agent has several conversations, the den counts those.
             let chats = appState.sessions.count
+            if chats == 0 && !appState.completionNotices.isEmpty { return l10n["session_status_done"] }
             guard chats > 0 else { return l10n["burrow_header_empty"] }
             let pets = Set(appState.sessions.values.map { BurrowResidents.agent(of: $0) }).count
             return chats > pets
@@ -234,8 +235,9 @@ struct BurrowDen: View {
             uniquingKeysWith: { a, _ in a }
         )
         let groups = BurrowResidents.grouped(ids, appState: appState)
+        let notices = appState.noticesWithoutFinishedRows
         VStack(alignment: .leading, spacing: 2) {
-            if ids.isEmpty {
+            if ids.isEmpty && notices.isEmpty {
                 Text(L10n.shared["burrow_empty_body"])
                     .font(Burrow.font(Burrow.Size.body))
                     .foregroundStyle(Burrow.dim)
@@ -244,6 +246,18 @@ struct BurrowDen: View {
                     .padding(.vertical, 12)
             } else {
                 let blocks = VStack(alignment: .leading, spacing: BurrowDenMetrics.blockSpacing) {
+                    ForEach(notices) { notice in
+                        HStack(spacing: 8) {
+                            BurrowSpark()
+                            Text(notice.title).lineLimit(1)
+                            Spacer()
+                            Text(notice.source).foregroundStyle(Burrow.dim)
+                        }
+                        .font(Burrow.font(Burrow.Size.body, .semibold))
+                        .frame(height: BurrowDenMetrics.rowHeight)
+                        .padding(.horizontal, 8)
+                        .accessibilityLabel(Text("\(L10n.shared["session_status_done"]) · \(notice.title)"))
+                    }
                     ForEach(groups, id: \.agent) { group in
                         BurrowAgentBlock(appState: appState, ids: group.ids,
                                          pet: pets[BurrowResidents.heroId(agent: group.agent)])
@@ -251,7 +265,7 @@ struct BurrowDen: View {
                 }
                 // The den never grows taller than five of the old two-line rows.
                 let cap = CGFloat(maxVisibleSessions) * 54
-                if BurrowDenMetrics.height(rows: groups.map(\.ids.count)) > cap {
+                if BurrowDenMetrics.height(rows: groups.map(\.ids.count)) + CGFloat(notices.count) * (BurrowDenMetrics.rowHeight + BurrowDenMetrics.blockSpacing) > cap {
                     ScrollView(.vertical) { blocks }
                         .frame(height: cap)
                         .scrollIndicators(.never)
@@ -375,7 +389,7 @@ struct BurrowSessionRow: View {
     /// The turn finished since the look at the den before this one: its
     /// spark is the row's sign and what it said is lit.
     private var fresh: Bool {
-        BurrowSpark.isUnseen(session, doneAt: appState.turnDoneAt[sessionId], seenAt: appState.denLookBefore)
+        BurrowSpark.isUnseen(session, doneAt: appState.completionNotices[sessionId]?.finishedAt, seenAt: appState.denLookBefore)
     }
 
     var body: some View {

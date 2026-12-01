@@ -221,7 +221,6 @@ struct BurrowPeekPet: Identifiable, Equatable {
     var failedUnseen = false
     /// A conversation's last turn finished since the den was last opened: a
     /// spark stays by the pet until you have looked.
-    var doneUnseen = false
     /// The craft it acts out beside the notch while it works.
     var work: PetWork? = nil
 }
@@ -294,9 +293,6 @@ enum BurrowResidents {
                 sign: shown.flatMap { BurrowPetSign.of($0.1) },
                 questionSessionId: sessions.map(\.0).first { appState.pendingQuestion(forSession: $0) != nil },
                 failedUnseen: sessions.contains { BurrowEmber.isUnseen($0.1, denSeenAt: appState.denSeenAt) },
-                doneUnseen: sessions.contains {
-                    BurrowSpark.isUnseen($0.1, doneAt: appState.turnDoneAt[$0.0], seenAt: appState.denSeenAt)
-                },
                 work: shown.flatMap { BurrowPetSign.work(of: $0.1) }
             )
         }
@@ -355,6 +351,13 @@ struct BurrowLayout: Equatable {
     var left: [BurrowPeekPet]
     var right: [BurrowPeekPet]
     var overflow: Int
+
+    /// Both the collapsed shell and its completion runner use these same ears.
+    func collapsedEarWidth(showBar: Bool, hasCompletion: Bool) -> CGFloat {
+        guard showBar else { return BurrowEmptyLip.earWidth }
+        let ear = BurrowLipMetrics.earWidth(left: left.count, right: right.count, hasOverflow: overflow > 0)
+        return ear == 0 && hasCompletion ? BurrowEmptyLip.earWidth : ear
+    }
 
     /// Every pet shown, alternating sides from the notch outward.
     var pets: [BurrowPeekPet] {
@@ -417,6 +420,10 @@ struct BurrowLip: View {
     let layout: BurrowLayout
     let notchWidth: CGFloat
     let bandHeight: CGFloat
+    var earWidth: CGFloat? = nil
+    var runFrame: CompletionRun.Frame? = nil
+    var hasNotch = true
+    var showsResidents = true
     /// The pet under the pointer: hovering a lit pet opens its card, not the den.
     var hoveredPetId: Binding<String?> = .constant(nil)
 
@@ -424,43 +431,95 @@ struct BurrowLip: View {
     private var overflow: Int { layout.overflow }
 
     var body: some View {
-        let left = layout.left, right = layout.right
-        let ear = BurrowLipMetrics.earWidth(left: left.count, right: right.count, hasOverflow: overflow > 0)
+        let ear = earWidth ?? BurrowLipMetrics.earWidth(left: layout.left.count, right: layout.right.count,
+                                                       hasOverflow: overflow > 0)
+        let track = CompletionRun.Track(layout: layout, notchWidth: notchWidth, earWidth: ear)
+        // While its pet jumps, the resident in that slot steps aside for it.
+        let runner = runFrame
         HStack(spacing: 0) {
-            // Each ear clips its own night light: nothing is drawn under the
-            // notch, where it could never be seen.
-            leftEar(left, width: ear).clipped()
+            earView(.left, track: track, runner: runner).clipped()
             Color.clear.frame(width: notchWidth)
-            rightEar(right, width: ear).clipped()
+            earView(.right, track: track, runner: runner).clipped()
         }
         .frame(height: bandHeight)
+        .overlay {
+            if let runner {
+                runningPose(runner, track: track)
+                    .transition(.identity)
+                    .transaction { $0.animation = nil }
+            }
+        }
         .animation(Burrow.peek, value: pets.map(\.state))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.shared["burrow_a11y_pets"])
     }
 
-    /// Left of the notch: pets lined up from the notch outward.
-    private func leftEar(_ pets: [BurrowPeekPet], width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            ForEach(pets.reversed()) { slot($0) }
+    /// Both ears line up from the notch out, with the count after the right pets.
+    private func earView(_ side: CompletionRun.Side, track: CompletionRun.Track,
+                         runner: CompletionRun.Frame?) -> some View {
+        let residents = side == .left ? layout.left : layout.right
+        let ordered = side == .left ? Array(residents.reversed()) : residents
+        return HStack(spacing: 0) {
+            if side == .left { Spacer(minLength: 0) }
+            if showsResidents {
+                ForEach(ordered) { pet in
+                    let species = PetSpecies.of(source: pet.source)
+                    let opacity = track.opacity(of: species, while: runner)
+                    slot(pet)
+                        .opacity(opacity)
+                        .animation(nil, value: opacity)
+                        // A lit pet's original slot stays interactive while
+                        // it yields to another pet passing through.
+                        .background(Color.clear)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredPetId.wrappedValue = pet.id
+                            } else if hoveredPetId.wrappedValue == pet.id {
+                                hoveredPetId.wrappedValue = nil
+                            }
+                        }
+                }
+                if side == .right && overflow > 0 {
+                    let width = BurrowLipMetrics.overflowSlot
+                    let opacity = runner?.opacity(at: track.overflowCenter, width: width) ?? 1
+                    Text("+\(overflow)")
+                        .font(Burrow.font(10, .semibold))
+                        .foregroundStyle(Burrow.dim)
+                        .frame(width: width)
+                        .opacity(opacity)
+                        .animation(nil, value: opacity)
+                }
+            }
+            if side == .right { Spacer(minLength: 0) }
         }
-        .frame(width: width, height: bandHeight)
+        .frame(width: track.earWidth, height: bandHeight)
     }
 
-    /// Right of the notch: pets from the notch outward, then "+N".
-    private func rightEar(_ pets: [BurrowPeekPet], width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            ForEach(pets) { slot($0) }
-            if overflow > 0 {
-                Text("+\(overflow)")
-                    .font(Burrow.font(10, .semibold))
-                    .foregroundStyle(Burrow.dim)
-                    .frame(width: BurrowLipMetrics.overflowSlot)
+    private func runningPose(_ frame: CompletionRun.Frame, track: CompletionRun.Track) -> some View {
+        let cell = Burrow.petCell
+        let height = CGFloat(PetFrame.canvasHeight) * cell
+        let rows = PeekRows(frame.species.sprite)
+        let top = BurrowLipMetrics.earOffset(rows: rows, bandHeight: bandHeight) - CGFloat(PetFrame.originY) * cell
+        return Image(decorative: CompletionRun.celebrationImage(for: frame.species, beat: frame.beat), scale: 1)
+            .resizable()
+            .interpolation(.none)
+            .frame(width: CompletionRun.canvasWidth, height: height)
+            .position(x: frame.pixelCenterX, y: top + height / 2)
+            .frame(width: track.width, height: bandHeight)
+            .mask {
+                if hasNotch {
+                    HStack(spacing: 0) {
+                        Color.black.frame(width: track.earWidth)
+                        Color.clear.frame(width: track.notchWidth)
+                        Color.black.frame(width: track.earWidth)
+                    }
+                } else {
+                    Color.black
+                }
             }
-            Spacer(minLength: 0)
-        }
-        .frame(width: width, height: bandHeight)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// A pet in its slot, feet near the bottom of the band.
@@ -469,11 +528,8 @@ struct BurrowLip: View {
             // The night light flies with its pet into the den.
             .burrowNightLight(BurrowLipMetrics.isLit(pet.state), rows: pet.rows, size: Burrow.petSize)
             .overlay(alignment: .topLeading) {
-                // A failure outweighs a finished turn: one mark at a time.
                 if pet.failedUnseen, BurrowEmber.shows(on: pet.state) {
                     BurrowEmber().offset(x: BurrowEmber.x, y: BurrowEmber.y)
-                } else if pet.doneUnseen, BurrowEmber.shows(on: pet.state) {
-                    BurrowSpark().offset(x: BurrowSpark.x, y: BurrowSpark.y)
                 }
             }
             .alignmentGuide(.top) { d in d[.top] - BurrowLipMetrics.earOffset(rows: pet.rows, bandHeight: bandHeight) }
@@ -486,14 +542,6 @@ struct BurrowLip: View {
                     BurrowCountBadge(count: pet.sessionCount, ink: PetSpecies.of(source: pet.source)?.ink ?? [0x9B958D])
                         .padding(.leading, 1)
                         .padding(.top, 1)
-                }
-            }
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering {
-                    hoveredPetId.wrappedValue = pet.id
-                } else if hoveredPetId.wrappedValue == pet.id {
-                    hoveredPetId.wrappedValue = nil
                 }
             }
     }
@@ -729,6 +777,7 @@ extension PetSpecies {
     var ink: [UInt32] {
         let p = sprite.palette
         switch self {
+        case .hermes: return [p["O"] ?? 0xE6DFD2]
         case .antigravity: return ["B", "G", "H", "I", "I"].compactMap { p[$0] }
         default: return [p["B"] ?? 0x9B958D]
         }

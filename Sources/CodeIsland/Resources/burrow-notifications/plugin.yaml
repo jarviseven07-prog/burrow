@@ -1,0 +1,3 @@
+name: burrow-notifications
+version: '1.0'
+description: Show local Hermes turns in the Burrow notch on macOS.

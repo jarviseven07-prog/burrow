@@ -400,20 +400,31 @@ alarm(isBlocking ? 8 : 4)
 if let termApp = env["TERM_PROGRAM"], !termApp.isEmpty {
     json["_term_app"] = termApp
 }
-if let termBundle = env["__CFBundleIdentifier"], !termBundle.isEmpty {
-    json["_term_bundle"] = termBundle
+if effectiveSource == "google-antigravity" {
+    // A CLI / ACP worker launched by an IDE still has that IDE further
+    // up its process tree. Only the nearest agent owns this hook.
+    let owner = ancestry.compactMap(\.executablePath).first { path in
+        let leaf = (path as NSString).lastPathComponent.lowercased()
+        return ["language_server", "agy", "antigravity", "agy_acp_server", "agy_acp_server.par"].contains(leaf)
+            || path.contains("/agent-bridge/")
+    }
+    if owner?.lowercased().hasSuffix("/antigravity.app/contents/resources/bin/language_server") == true,
+       env["GIT_AUTHOR_EMAIL"] != "antigravity@agent-bridge.local" {
+        json["_term_bundle"] = "com.google.antigravity"
+    } else if let bundle = env["__CFBundleIdentifier"], bundle != "com.google.antigravity" {
+        json["_term_bundle"] = bundle
+    }
+} else if effectiveSource != "hermes", let bundle = env["__CFBundleIdentifier"], !bundle.isEmpty,
+          !(effectiveSource == "codex" && bundle == "com.openai.codex") {
+    // Hermes supplies the client platform itself; the shared backend's
+    // inherited bundle is also present in some CLI and ACP sessions.
+    json["_term_bundle"] = bundle
 }
-// ChatGPT starts Codex Desktop's app-server without __CFBundleIdentifier.
-// Without a bundle its hooks were keyed as a CLI thread, a second card next
-// to the `codexapp:` one discovery makes for the same Desktop thread.
-if nonEmptyString(json["_term_bundle"]) == nil, effectiveSource == "codex" {
+if effectiveSource == "codex", nonEmptyString(json["_term_bundle"]) == nil {
     let ancestors = ancestry.map {
-        ProcessAncestor(
-            pid: Int32($0.pid),
-            executablePath: $0.executablePath,
-            arguments: processArguments(for: $0.pid),
-            bundleIdentifier: $0.executablePath.flatMap(bundleIdentifier(forExecutable:))
-        )
+        ProcessAncestor(pid: Int32($0.pid), executablePath: $0.executablePath,
+                        arguments: processArguments(for: $0.pid),
+                        bundleIdentifier: $0.executablePath.flatMap(bundleIdentifier(forExecutable:)))
     }
     if let desktopBundle = CLIProcessResolver.codexDesktopTermBundle(ancestry: ancestors) {
         json["_term_bundle"] = desktopBundle
@@ -432,6 +443,20 @@ if !tty.isEmpty {
 // link does not accept; this one opens that exact session on click.
 if let host = env["CLAUDE_CODE_HOST_SESSION_ID"], !host.isEmpty {
     json["_claude_desktop_session"] = host
+}
+
+// A resumed desktop chat can later run from a terminal with the same session
+// ID. A Stop must describe its current producer, not the card's cached host.
+if normalizedEventName == "Stop" || normalizedEventName == "UserPromptSubmit" {
+    let bundle = json["_term_bundle"] as? String
+    switch effectiveSource ?? "claude" {
+    case "claude":
+        json["_burrow_desktop"] = json["_claude_desktop_session"] != nil
+    case "codex": json["_burrow_desktop"] = bundle == "com.openai.codex"
+    case "hermes": json["_burrow_desktop"] = bundle == "com.nousresearch.hermes-bundled"
+    case "google-antigravity": json["_burrow_desktop"] = bundle == "com.google.antigravity"
+    default: json["_burrow_desktop"] = false
+    }
 }
 
 // Inject cwd if not already present. Google Antigravity hooks do not

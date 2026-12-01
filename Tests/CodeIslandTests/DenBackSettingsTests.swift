@@ -81,4 +81,17 @@ extension DenBackSettingsTests {
         XCTAssertFalse(item.contains("NSApp.delegate as? AppDelegate"))
         XCTAssertTrue(item.contains("AppDelegate.shared?.showSettings()"))
     }
+
+    /// 12-02: with the sound muted, the whole chip row was faded to 35 %, so
+    /// an "on" chip became dark text on grey and could not be read. The row
+    /// is no longer faded; a disabled chip drops its fill and keeps its word
+    /// in a readable grey.
+    func testMutedSoundChipsStayReadable() throws {
+        let back = try source("BurrowDenBack.swift")
+        XCTAssertFalse(back.contains(".opacity(soundEnabled ? 1 : 0.35)\n                .disabled(!soundEnabled)"),
+                       "no row-wide fade over the chips")
+        XCTAssertTrue(back.contains("@Environment(\\.isEnabled) private var isEnabled"))
+        XCTAssertEqual(BurrowChip.textColor(isOn: true, enabled: false), Burrow.dim, "no dark on-ink text without its fill")
+        XCTAssertEqual(BurrowChip.textColor(isOn: true, enabled: true), Burrow.onInk)
+    }
 }

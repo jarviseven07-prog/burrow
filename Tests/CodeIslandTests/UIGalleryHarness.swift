@@ -519,7 +519,7 @@ enum GalleryDemo {
             }
             state.surface = .collapsed
         case .glance:
-            state.glanceCompletionActive = true
+            state.enqueueCompletion(ID.claude)
         default: break
         }
         state.refreshDerivedState()

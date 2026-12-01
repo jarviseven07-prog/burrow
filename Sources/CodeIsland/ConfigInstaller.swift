@@ -338,6 +338,7 @@ struct ConfigInstaller {
         }
 
         uninstallOpencodePlugin(fm: fm)
+        _ = HermesConnection.setEnabled(false)
     }
 
     /// Check if Claude Code hooks are installed
@@ -349,6 +350,7 @@ struct ConfigInstaller {
 
     /// Check if a specific CLI's hooks are installed
     static func isInstalled(source: String) -> Bool {
+        if source == "hermes" { return HermesConnection.isConnected() }
         if source == "opencode" { return isOpencodePluginInstalled(fm: FileManager.default) }
         guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
         return isHooksInstalled(for: cli, fm: FileManager.default)
@@ -356,6 +358,7 @@ struct ConfigInstaller {
 
     /// Check if CLI directory exists (tool is installed on this machine)
     static func cliExists(source: String) -> Bool {
+        if source == "hermes" { return HermesConnection.available }
         if source == "opencode" { return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.config/opencode") }
         if source == "google-antigravity" {
             // Detect via Antigravity-specific markers, NOT bare ~/.gemini (which the
@@ -381,6 +384,11 @@ struct ConfigInstaller {
     /// Toggle a single CLI on/off: installs or uninstalls its hooks.
     @discardableResult
     static func setEnabled(source: String, enabled: Bool) -> Bool {
+        if source == "hermes" {
+            guard HermesConnection.setEnabled(enabled) else { return false }
+            UserDefaults.standard.set(enabled, forKey: "cli_enabled_hermes")
+            return true
+        }
         UserDefaults.standard.set(enabled, forKey: "cli_enabled_\(source)")
         let fm = FileManager.default
         if enabled {

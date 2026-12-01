@@ -260,7 +260,12 @@ final class AppState {
     /// Whether the island is on screen. PanelWindowController hides it over a
     /// full-screen app; a card shortcut then never acts on a card nobody can
     /// see (health check 2026-11-04 #17).
-    @ObservationIgnored var isIslandOnScreen = true
+    @ObservationIgnored var isIslandOnScreen = true {
+        didSet { if oldValue != isIslandOnScreen { noteDenFront() } }
+    }
+    /// Only an explicit toggle can show the den over a full-screen app.
+    var requestedFullscreenDen = false
+    @ObservationIgnored var refreshFullscreenForCompletion: (() -> Bool)?
     /// The request whose card a shortcut called up while the island was
     /// hidden: the island shows over the full-screen app until that request
     /// is answered or its card put away.
@@ -277,13 +282,9 @@ final class AppState {
     var previewQuestionPayload: QuestionPayload?
     var surface: IslandSurface = .collapsed {
         didSet {
-            // Any expansion counts as "seen" for the glance completion dot.
-            if surface.isExpanded, glanceCompletionActive {
-                glanceDismissTask?.cancel()
-                glanceCompletionActive = false
-            }
             // The den always opens on its front; the back closes with it.
             if surface != .sessionList {
+                requestedFullscreenDen = false
                 denShowsSettings = false
                 denPointerInside = false
             }
@@ -303,9 +304,109 @@ final class AppState {
     /// `denSeenAt` as it was when the open den was opened: its rows mark the
     /// turns that finished since then.
     var denLookBefore: Date = .distantPast
-    /// When each conversation's last turn finished without failing, seen
-    /// live (a restored conversation has none, so it brings no spark).
-    var turnDoneAt: [String: Date] = [:]
+    /// Keep the last successful live turn per conversation until it is read.
+    struct CompletionNotice: Identifiable {
+        let id: String
+        let title: String
+        let source: String
+        let pet: PetSpecies?
+        let finishedAt: Date
+        let conversation: DesktopConversation
+        let claudeFocusCursor: ClaudeDesktopFocus.Cursor?
+    }
+
+    struct CodexReadTarget: Hashable, Sendable {
+        let threadID: String
+        let turnID: String
+
+        func isRead(firstUnread: String?, lastPublished: String?) -> Bool {
+            guard let lastPublished else { return false }
+            if firstUnread == nil, lastPublished == turnID { return true }
+            // Desktop turn IDs are UUIDv7. Compare only their millisecond
+            // timestamps; random suffixes cannot order two turns in one millisecond.
+            guard let completed = Self.turnTimestamp(turnID),
+                  let published = Self.turnTimestamp(lastPublished), published > completed else { return false }
+            guard let firstUnread else { return true }
+            guard let unread = Self.turnTimestamp(firstUnread) else { return false }
+            return unread > completed && unread <= published
+        }
+
+        private static func turnTimestamp(_ id: String) -> UInt64? {
+            guard let bytes = UUID(uuidString: id)?.uuid, bytes.6 >> 4 == 7, bytes.8 >> 6 == 2 else { return nil }
+            return [bytes.0, bytes.1, bytes.2, bytes.3, bytes.4, bytes.5]
+                .reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        }
+    }
+
+    @ObservationIgnored var claudeOwnsConversation: (String, String) -> Bool = { host, cliID in
+        ClaudeDesktopCodeSession.owns(host: host, cliID: cliID, supportDirectory:
+            NSHomeDirectory() + "/Library/Application Support/Claude")
+    }
+    @ObservationIgnored private var excludedCodexTurns: [CodexReadTarget: Date] = [:]
+    @ObservationIgnored private var hermesVisits: [String: Date] = [:]
+    @ObservationIgnored private var checkingDesktopReadReceipts = false
+
+    /// A Stop hook and a rollout row can both report the same Codex turn,
+    /// even on opposite sides of the user opening the den.
+    struct CodexNoticeTurn {
+        var currentID: String?
+        var lastID: String?
+        var unsuccessfulID: String?
+        var notifiedAt: Date?
+        var anonymous = false
+
+        mutating func start(_ next: String?, at date: Date = Date()) {
+            if let notifiedAt, date <= notifiedAt {
+                if anonymous, let next { lastID = next; anonymous = false }
+                return
+            }
+            currentID = next
+            anonymous = false
+        }
+
+        mutating func takeCompletion(_ explicitID: String?, at date: Date) -> Bool {
+            let turn = explicitID ?? currentID
+            if let notifiedAt, date < notifiedAt { return false }
+            if let turn, turn == lastID { return false }
+            if anonymous {
+                if let turn { lastID = turn; currentID = turn; anonymous = false }
+                return false
+            }
+            if currentID == nil { currentID = turn }
+            lastID = turn
+            notifiedAt = date
+            anonymous = turn == nil
+            return true
+        }
+    }
+
+    nonisolated static let codexCompletionDiscoveryWindow: TimeInterval = 30
+    @ObservationIgnored let completionWatchStarted = Date()
+    @ObservationIgnored var codexNoticeTurns: [String: CodexNoticeTurn] = [:]
+
+    private(set) var completionNotices: [String: CompletionNotice] = [:]
+    @ObservationIgnored let completionRun = CompletionRun()
+    var completionPets: [PetSpecies] {
+        var seen = Set<PetSpecies>()
+        return completionNotices.values.sorted { $0.id < $1.id }
+            .compactMap(\.pet).filter { seen.insert($0).inserted }
+    }
+
+    func showsBurrowBar(hideWhenNoSession: Bool) -> Bool {
+        guard !sessions.isEmpty else { return false }
+        if !hideWhenNoSession || activeSessionCount > 0 { return true }
+        let pending = Set(completionPets)
+        return !pending.isEmpty && sessions.values.contains { session in
+            PetSpecies.of(source: session.mascotSource).map(pending.contains) == true
+        }
+    }
+
+    var noticesWithoutFinishedRows: [CompletionNotice] {
+        completionNotices.values.filter { notice in
+            guard let session = sessions[notice.id] else { return true }
+            return SessionCardStatus(session) != .done
+        }.sorted { $0.finishedAt > $1.finishedAt }
+    }
     /// The den is turned over to its back, Burrow's settings (design/v21).
     /// It stays open when the pointer leaves; a click elsewhere closes it.
     var denShowsSettings = false {
@@ -336,10 +437,16 @@ final class AppState {
     /// (⌘,, the gear on a card) show no rows, so they put nothing out
     /// (health check #20).
     private func noteDenFront() {
-        let shown = surface == .sessionList && !denShowsSettings
+        let shown = isIslandOnScreen && surface == .sessionList && !denShowsSettings
         guard shown != denFrontShown else { return }
         denFrontShown = shown
-        if shown { denLookBefore = denSeenAt }
+        completionRun.reset()
+        if shown {
+            denLookBefore = denSeenAt
+        } else {
+            for id in completionNotices.keys where sessions[id] == nil { codexNoticeTurns.removeValue(forKey: id) }
+            completionNotices.removeAll()
+        }
         denSeenAt = Date()
     }
 
@@ -398,12 +505,6 @@ final class AppState {
               pendingQuestion(forSession: sid)?.id == cardRequestId else { return nil }
         return sid
     }
-
-    /// Glance completion mode: an agent finished while the pill was collapsed —
-    /// light the dot instead of expanding. Cleared when the user expands the
-    /// panel, with a long failsafe so a missed dot never lingers forever.
-    var glanceCompletionActive = false
-    private var glanceDismissTask: Task<Void, Never>?
 
     var justCompletedSessionId: String? {
         if case .completionCard(let id) = surface { return id }
@@ -549,6 +650,7 @@ final class AppState {
         cleanupTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.cleanupIdleSessions()
+                self?.refreshDesktopReadReceipts()
             }
         }
     }
@@ -1017,6 +1119,7 @@ final class AppState {
             }
         }
         sessions.removeValue(forKey: sessionId)
+        if completionNotices[sessionId] == nil { codexNoticeTurns.removeValue(forKey: sessionId) }
         stopMonitor(sessionId)
         detachTranscriptTailer(sessionId: sessionId)
         exitingSessions.removeValue(forKey: sessionId)
@@ -1211,19 +1314,128 @@ final class AppState {
         return .off
     }
 
+    func recordCompletionNotice(_ sessionId: String, turnID: String? = nil, at date: Date = Date()) {
+        guard let session = sessions[sessionId], !session.interrupted, !session.lastTurnFailed else { return }
+        guard let conversation = DesktopConversation(session: session, id: sessionId) else { return }
+        if case .claude(let host) = conversation, !claudeOwnsConversation(host, sessionId) { return }
+        if case .hermes(let id) = conversation, let viewed = hermesVisits[id], viewed >= date { return }
+        if case .codex = conversation, let path = session.transcriptPath,
+           !Self.isPersonalCodexCompletion(path: path) { return }
+        if let pending = completionNotices[sessionId], date <= pending.finishedAt { return }
+        if case .codex(let thread) = conversation, let turn = turnID ?? codexNoticeTurns[sessionId]?.currentID,
+           excludedCodexTurns[CodexReadTarget(threadID: thread, turnID: turn)] != nil { return }
+        if session.source == "codex",
+           !codexNoticeTurns[sessionId, default: CodexNoticeTurn()].takeCompletion(turnID, at: date) { return }
+        let title = session.sessionLabel ?? completionNotices[sessionId]?.title
+            ?? session.lastUserPrompt.map { String($0.prefix(120)) } ?? session.displayName
+        var cursor: ClaudeDesktopFocus.Cursor?
+        if case .claude = conversation { cursor = .init() }
+        completionNotices[sessionId] = CompletionNotice(id: sessionId, title: title, source: session.sourceLabel,
+                                                       pet: PetSpecies.of(source: session.mascotSource), finishedAt: date,
+                                                       conversation: conversation, claudeFocusCursor: cursor)
+        if cleanupTimer != nil { refreshDesktopReadReceipts() }
+    }
+
+    var pendingCodexReadTargets: [String: CodexReadTarget] {
+        completionNotices.compactMapValues { notice in
+            guard case let .codex(threadID) = notice.conversation, let turnID = codexNoticeTurns[notice.id]?.lastID else { return nil }
+            return CodexReadTarget(threadID: threadID, turnID: turnID)
+        }
+    }
+
+    func refreshDesktopReadReceipts() {
+        guard !completionNotices.isEmpty, !checkingDesktopReadReceipts else { return }
+        // Codex marks the displayed conversation read only while its window has
+        // focus. The receipt may land after the user has switched back to Safari.
+        let targets = Set(pendingCodexReadTargets.values)
+        let notices = completionNotices.values.filter { notice in
+            switch notice.conversation {
+            case .claude, .antigravity: return true
+            default: return false
+            }
+        }
+        guard !targets.isEmpty || !notices.isEmpty else { return }
+        let claudeFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.anthropic.claudefordesktop"
+        checkingDesktopReadReceipts = true
+        Task { [weak self] in
+            let (codex, viewed) = await Task.detached(priority: .utility) {
+                let codex = targets.isEmpty ? [] : Self.readCodexCompletions(targets, roots: Self.codexStateRoots())
+                let hasClaude = notices.contains { if case .claude = $0.conversation { return true }; return false }
+                let focus = hasClaude ? ClaudeDesktopFocus() : nil
+                let viewed = notices.compactMap { notice -> (DesktopConversation, Date)? in
+                    if case .claude(let host) = notice.conversation,
+                       focus?.saw(host, since: notice.finishedAt, cursor: notice.claudeFocusCursor, frontmost: claudeFrontmost) == true {
+                        return (notice.conversation, notice.finishedAt)
+                    }
+                    guard let at = notice.conversation.lastViewed(), at >= notice.finishedAt else { return nil }
+                    return (notice.conversation, at)
+                }
+                return (codex, viewed)
+            }.value
+            self?.acknowledgeCodexCompletions(codex)
+            for (conversation, at) in viewed { self?.acknowledgeDesktopConversation(conversation, at: at) }
+            self?.checkingDesktopReadReceipts = false
+        }
+    }
+
+    func acknowledgeDesktopConversation(_ conversation: DesktopConversation, at viewed: Date) {
+        for notice in completionNotices.values where notice.conversation == conversation && notice.finishedAt <= viewed {
+            completionNotices.removeValue(forKey: notice.id)
+        }
+        if completionNotices.isEmpty { completionRun.reset() }
+    }
+
+    func acknowledgeCodexCompletions(_ read: Set<CodexReadTarget>) {
+        guard !read.isEmpty else { return }
+        // Another turn can finish while the read-only query is in flight.
+        for (id, target) in pendingCodexReadTargets where read.contains(target) {
+            completionNotices.removeValue(forKey: id)
+            if sessions[id] == nil { codexNoticeTurns.removeValue(forKey: id) }
+        }
+        if completionNotices.isEmpty { completionRun.reset() }
+    }
+
+    nonisolated static func readCodexCompletions(_ targets: Set<CodexReadTarget>, roots: [String]) -> Set<CodexReadTarget> {
+        var pending = targets
+        var read = Set<CodexReadTarget>()
+        for root in roots where !pending.isEmpty {
+            _ = withSQLiteDatabase(at: "\(root)/state_5.sqlite") { db -> Bool? in
+                guard let query = prepareSQLiteStatement(db: db, sql: """
+                    SELECT first_unread_turn, last_published_turn FROM thread_read_receipts WHERE thread_id = ?
+                    """) else { return nil }
+                defer { sqlite3_finalize(query) }
+                for target in pending {
+                    sqlite3_reset(query)
+                    bindSQLiteText(target.threadID, to: query, index: 1)
+                    guard sqlite3_step(query) == SQLITE_ROW else { continue }
+                    pending.remove(target)
+                    if target.isRead(firstUnread: sqliteColumnString(query, index: 0),
+                                     lastPublished: sqliteColumnString(query, index: 1)) {
+                        read.insert(target)
+                    }
+                }
+                return true
+            }
+        }
+        return read
+    }
+
     /// `turnFailed`: the turn ended on an error (StopFailure).
-    func enqueueCompletion(_ sessionId: String, turnFailed: Bool = false) {
-        // The session card reads ERROR until the next prompt.
-        sessions[sessionId]?.lastTurnFailed = turnFailed
-        turnDoneAt[sessionId] = turnFailed ? nil : Date()
+    func enqueueCompletion(_ sessionId: String, turnFailed: Bool = false, quietFullscreen: Bool = false,
+                           turnID: String? = nil, noticeFinishedAt: Date? = Date()) {
+        // Desktop Stop hooks run before Codex decides whether to continue
+        // the turn. With a rollout, only its final outcome drives the runner.
+        let session = sessions[sessionId]
+        let desktopRollout = session?.source == "codex" && session?.termBundleId == Self.codexAppBundleId
+            && session?.transcriptPath.map { FileManager.default.isReadableFile(atPath: $0) } == true
+        if !desktopRollout || turnFailed { sessions[sessionId]?.lastTurnFailed = turnFailed }
+        if !turnFailed, !desktopRollout, let noticeFinishedAt { recordCompletionNotice(sessionId, turnID: turnID, at: noticeFinishedAt) }
+        if quietFullscreen { return }
         PetReactionCenter.shared.turnEnded(sessionId: sessionId, failed: turnFailed)
         switch Self.completionStyle() {
-        case .off:
+        case .off, .glance:
             // Panel stays compact — status indicators still update, but no
             // completion card pops down (#146).
-            return
-        case .glance:
-            flashGlanceCompletionIndicator()
             return
         case .expand:
             break
@@ -1263,17 +1475,6 @@ final class AppState {
                 s.gitIsWorktree = info?.isWorktree ?? false
                 self.sessions[sessionId] = s
             }
-        }
-    }
-
-    private func flashGlanceCompletionIndicator() {
-        guard !surface.isExpanded else { return }  // user is already looking
-        glanceCompletionActive = true
-        glanceDismissTask?.cancel()
-        glanceDismissTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 600_000_000_000)
-            guard !Task.isCancelled else { return }
-            glanceCompletionActive = false
         }
     }
 
@@ -1621,6 +1822,32 @@ final class AppState {
         }
 
         let source = event.rawJSON["_source"] as? String
+        if source == "codex", event.rawJSON["_burrow_desktop"] as? Bool == false,
+           let thread = event.rawJSON["session_id"] as? String, let turn = event.rawJSON["turn_id"] as? String {
+            // A CLI can resume a desktop-owned rollout. Both its hook and the
+            // independent file tail describe the same non-desktop turn.
+            let target = CodexReadTarget(threadID: thread, turnID: turn)
+            excludedCodexTurns[target] = Date()
+            if excludedCodexTurns.count > 256, let oldest = excludedCodexTurns.min(by: { $0.value < $1.value })?.key {
+                excludedCodexTurns.removeValue(forKey: oldest)
+            }
+            acknowledgeCodexCompletions([target])
+        }
+        if source == "hermes", event.rawJSON["hook_event_name"] as? String == "BurrowConversationViewed" {
+            if let id = event.sessionId, id.hasPrefix("hermes:"),
+               let milliseconds = event.rawJSON["_viewed_at"] as? Double {
+                let chat = String(id.dropFirst("hermes:".count))
+                let at = min(Date(), Date(timeIntervalSince1970: milliseconds / 1000))
+                // A renderer visit can arrive before the backend Stop.
+                hermesVisits[chat] = max(at, hermesVisits[chat] ?? .distantPast)
+                if hermesVisits.count > 128, let oldest = hermesVisits.min(by: { $0.value < $1.value })?.key {
+                    hermesVisits.removeValue(forKey: oldest)
+                }
+                acknowledgeDesktopConversation(.hermes(chat), at: at)
+            }
+            return
+        }
+        if source == "hermes", !ConfigInstaller.isEnabled(source: "hermes") { return }
         let hasTranscriptPath = (event.rawJSON["transcript_path"] as? String)
             .map { !$0.isEmpty } ?? false
         if Self.isCodexPlaceholderHook(
@@ -1681,6 +1908,12 @@ final class AppState {
 
         if sessions[sessionId] == nil {
             sessions[sessionId] = SessionSnapshot()
+        }
+
+        let turnID = event.rawJSON["turn_id"] as? String
+        if (source == "codex" || sessions[sessionId]?.source == "codex"), event.agentId == nil,
+           normalizedEventName == "UserPromptSubmit" {
+            codexNoticeTurns[sessionId, default: CodexNoticeTurn()].start(turnID)
         }
 
         let prevStatus = sessions[sessionId]?.status
@@ -1758,8 +1991,12 @@ final class AppState {
         let turnFailed = EventSoundRouting.soundEvent(
             rawEventName: event.eventName, normalizedEventName: normalizedEventName
         ) == EventSoundRouting.turnFailed
+        let checkFullscreen = normalizedEventName == "Stop" || normalizedEventName == "Interrupt"
+        let quietFullscreen = checkFullscreen && (refreshFullscreenForCompletion?() ?? false)
+        let finishedAt = (source == "hermes" ? event.rawJSON["_burrow_finished_at"] as? Double : nil)
+            .map { min(Date(), Date(timeIntervalSince1970: $0 / 1000)) } ?? Date()
         for effect in effects {
-            executeEffect(effect, sessionId: sessionId, turnFailed: turnFailed)
+            executeEffect(effect, sessionId: sessionId, turnFailed: turnFailed, suppressCompletionSound: quietFullscreen, turnID: turnID, noticeFinishedAt: event.rawJSON["_burrow_desktop"] as? Bool == false ? nil : finishedAt)
         }
 
         if let provider = sessions[sessionId]?.source,
@@ -1787,9 +2024,10 @@ final class AppState {
         refreshDerivedState()
     }
 
-    private func executeEffect(_ effect: SideEffect, sessionId: String, turnFailed: Bool = false) {
+    private func executeEffect(_ effect: SideEffect, sessionId: String, turnFailed: Bool = false, suppressCompletionSound: Bool = false, turnID: String? = nil, noticeFinishedAt: Date? = Date()) {
         switch effect {
         case .playSound(let eventName):
+            if eventName == "Stop" && suppressCompletionSound { return }
             SoundManager.shared.handleEvent(eventName, sessionId: sessionId, source: sessions[sessionId]?.mascotSource)
         case .tryMonitorSession(let sid):
             tryMonitorSession(sid)
@@ -1798,7 +2036,7 @@ final class AppState {
         case .removeSession(let sid):
             removeSession(sid)
         case .enqueueCompletion(let sid):
-            enqueueCompletion(sid, turnFailed: turnFailed)
+            enqueueCompletion(sid, turnFailed: turnFailed, quietFullscreen: suppressCompletionSound, turnID: turnID, noticeFinishedAt: noticeFinishedAt)
         case .setActiveSession(let sid):
             activeSessionId = sid
         }
@@ -4690,14 +4928,25 @@ final class AppState {
     /// rollouts from CLI rollouts when both exist under `~/.codex/sessions`.
     /// Unknown future shapes remain eligible for the owning process as a
     /// best-effort fallback instead of being dropped.
-    nonisolated static func codexTranscriptOrigin(path: String) -> CodexTranscriptOrigin {
-        guard let firstLine = readFirstLine(path: path),
-              let data = firstLine.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = json["payload"] as? [String: Any] else {
-            return .unknown
-        }
+    private nonisolated static func codexRolloutMetadata(path: String) -> [String: Any]? {
+        guard let line = readFirstLine(path: path), let data = line.data(using: .utf8),
+              let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              row["type"] as? String == "session_meta" else { return nil }
+        return row["payload"] as? [String: Any]
+    }
 
+    nonisolated static func isPersonalCodexCompletion(path: String) -> Bool {
+        guard let metadata = codexRolloutMetadata(path: path) else { return true }
+        if metadata["source"] is [String: Any] { return false }
+        return codexTranscriptOrigin(metadata) != .cli
+    }
+
+    nonisolated static func codexTranscriptOrigin(path: String) -> CodexTranscriptOrigin {
+        guard let payload = codexRolloutMetadata(path: path) else { return .unknown }
+        return codexTranscriptOrigin(payload)
+    }
+
+    private nonisolated static func codexTranscriptOrigin(_ payload: [String: Any]) -> CodexTranscriptOrigin {
         let originator = (payload["originator"] as? String)?.lowercased() ?? ""
         let source = (payload["source"] as? String)?.lowercased() ?? ""
         if originator.contains("desktop") {
@@ -4901,7 +5150,7 @@ final class AppState {
         statePath overrideStatePath: String? = nil,
         now: Date = Date(),
         freshnessWindow: TimeInterval = 600,
-        completionSettleWindow: TimeInterval = 30,
+        completionSettleWindow: TimeInterval = AppState.codexCompletionDiscoveryWindow,
         fileManager: FileManager = .default
     ) -> [CodexDesktopThreadRecord] {
         let statePath = overrideStatePath ?? FileManager.default.homeDirectoryForCurrentUser

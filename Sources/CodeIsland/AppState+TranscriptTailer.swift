@@ -8,6 +8,7 @@ extension AppState {
     func attachTranscriptTailerIfNeeded(sessionId: String) {
         guard let path = sessions[sessionId]?.transcriptPath, !path.isEmpty else { return }
         if attachedTranscriptPaths[sessionId] == path { return }
+        guard FileManager.default.isReadableFile(atPath: path) else { return }
         attachedTranscriptPaths[sessionId] = path
 
         // Backfill messages from the transcript file so recentMessages is populated
@@ -60,6 +61,14 @@ extension AppState {
                 session.lastActivity = modifiedAt
             }
             sessions[sessionId] = session
+        }
+
+        // A short desktop turn can finish between discovery polls, before
+        // its file has a watcher. Only recent, explicitly successful turns
+        // count. Reloading old transcripts at startup must stay quiet.
+        if let turns = tailScan?.delta.codexTurns {
+            let cutoff = max(completionWatchStarted, Date().addingTimeInterval(-Self.codexCompletionDiscoveryWindow))
+            applyCodexTurnBoundaries(turns.filter { ($0.at ?? .distantPast) >= cutoff }, sessionId: sessionId)
         }
 
         // Checklist history is rebuilt off the main actor from the bytes the
@@ -193,6 +202,37 @@ extension AppState {
         } else if metadataChanged {
             sessions[delta.sessionId] = session
             scheduleSave()
+        }
+        if !delta.replaysWholeFile {
+            applyCodexTurnBoundaries(delta.codexTurns, sessionId: delta.sessionId)
+        }
+    }
+
+    private func applyCodexTurnBoundaries(_ boundaries: [CodexTurnBoundary], sessionId: String) {
+        guard !boundaries.isEmpty, sessions[sessionId]?.source == "codex" else { return }
+        for boundary in boundaries {
+            switch boundary.kind {
+            case .started:
+                codexNoticeTurns[sessionId, default: CodexNoticeTurn()].start(boundary.turnID, at: boundary.at ?? Date())
+                sessions[sessionId]?.interrupted = false
+                sessions[sessionId]?.lastTurnFailed = false
+            case .aborted, .failed:
+                codexNoticeTurns[sessionId, default: CodexNoticeTurn()].unsuccessfulID = boundary.turnID
+                sessions[sessionId]?.interrupted = boundary.kind == .aborted
+                sessions[sessionId]?.lastTurnFailed = boundary.kind == .failed
+            case .completed:
+                let at = boundary.at ?? Date()
+                guard at >= completionWatchStarted, at > denSeenAt else { continue }
+                if let id = boundary.turnID {
+                    guard id != codexNoticeTurns[sessionId]?.unsuccessfulID else { continue }
+                    // A long turn may have started before the attached tail.
+                    sessions[sessionId]?.interrupted = false
+                    sessions[sessionId]?.lastTurnFailed = false
+                }
+                // Use the same pending notification as Stop, without replaying its
+                // sound or completion card when both channels report this turn.
+                recordCompletionNotice(sessionId, turnID: boundary.turnID, at: at)
+            }
         }
     }
 }

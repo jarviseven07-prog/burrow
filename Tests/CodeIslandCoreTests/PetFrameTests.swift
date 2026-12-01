@@ -20,6 +20,7 @@ final class PetFrameTests: XCTestCase {
         XCTAssertEqual(PetSpecies.bySource["claude"], .clawd)
         XCTAssertEqual(PetSpecies.bySource["codex"], .codex)
         XCTAssertEqual(PetSpecies.bySource["opencode"], .opencode)
+        XCTAssertEqual(PetSpecies.bySource["hermes"], .hermes)
         XCTAssertEqual(PetSpecies.bySource["google-antigravity"], .antigravity)
         for source in PetSpecies.bySource.keys {
             XCTAssert(SessionSnapshot.supportedSources.contains(source), "unknown source \(source)")

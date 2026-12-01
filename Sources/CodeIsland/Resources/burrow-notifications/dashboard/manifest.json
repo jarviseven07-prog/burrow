@@ -1,0 +1,7 @@
+{
+  "name": "burrow-notifications",
+  "label": "Burrow",
+  "tab": { "hidden": true },
+  "slots": [],
+  "api": "plugin_api.py"
+}

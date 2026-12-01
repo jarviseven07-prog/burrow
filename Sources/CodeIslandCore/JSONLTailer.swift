@@ -6,12 +6,24 @@ public enum ConversationTurnStatus: Equatable, Sendable {
     case idle
 }
 
+/// Only explicit Codex turn boundaries can start a completion reminder.
+public struct CodexTurnBoundary: Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case started = "task_started", completed = "task_complete"
+        case aborted = "turn_aborted", failed = "turn_failed"
+    }
+    public let kind: Kind
+    public let turnID: String?
+    public let at: Date?
+}
+
 /// A delta emitted by `JSONLTailer` whenever the watched transcript grows.
 public struct ConversationTailDelta: Equatable, Sendable {
     public let sessionId: String
     public let lastUserPrompt: String?
     public let lastAssistantMessage: String?
     public let turnStatus: ConversationTurnStatus?
+    public let codexTurns: [CodexTurnBoundary]
     public let hasActivity: Bool
     /// Identifies the exact tailer attachment that produced this delta.
     ///
@@ -41,6 +53,7 @@ public struct ConversationTailDelta: Equatable, Sendable {
         lastUserPrompt: String?,
         lastAssistantMessage: String?,
         turnStatus: ConversationTurnStatus? = nil,
+        codexTurns: [CodexTurnBoundary] = [],
         hasActivity: Bool = false,
         attachmentToken: UUID? = nil,
         filePath: String? = nil,
@@ -54,6 +67,7 @@ public struct ConversationTailDelta: Equatable, Sendable {
         self.lastUserPrompt = lastUserPrompt
         self.lastAssistantMessage = lastAssistantMessage
         self.turnStatus = turnStatus
+        self.codexTurns = codexTurns
         self.hasActivity = hasActivity
         self.attachmentToken = attachmentToken
         self.filePath = filePath
@@ -169,7 +183,6 @@ public final class JSONLTailer: @unchecked Sendable {
                 sessionId: sessionId,
                 filePath: filePath,
                 initialOffset: initialOffset.map { off_t(clamping: $0) },
-                readPendingBytes: initialOffset != nil,
                 generation: generation,
                 attachmentToken: attachmentToken
             )
@@ -214,7 +227,6 @@ public final class JSONLTailer: @unchecked Sendable {
         sessionId: String,
         filePath: String,
         initialOffset: off_t?,
-        readPendingBytes: Bool = false,
         replacesFile: Bool = false,
         generation: UInt64,
         attachmentToken: UUID
@@ -259,16 +271,14 @@ public final class JSONLTailer: @unchecked Sendable {
             close(fd)
         }
 
+        // Registration is asynchronous. Drain once it is installed so a turn
+        // finishing after fstat but before registration needs no further write.
+        source.setRegistrationHandler { [weak self, weak watch] in
+            guard let self, let watch else { return }
+            self.handleEvents([], watch: watch)
+        }
         watches[sessionId] = watch
         source.resume()
-        // Bytes written after the caller's backfill stopped but before the
-        // source was armed raise no event of their own; don't leave them
-        // waiting for the next write (a finished turn may never write again).
-        // A replaced file's history is read now too, as its own replay chunk,
-        // so the next write arrives as live news.
-        if readPendingBytes || replacesFile, fileStat.st_size > offset {
-            handleEvents([], watch: watch)
-        }
     }
 
     private func detachOnQueue(sessionId: String) {
@@ -326,6 +336,7 @@ public final class JSONLTailer: @unchecked Sendable {
                 // Truncation — rewind so we don't miss the new prefix.
                 watch.offset = 0
                 watch.pendingFragment.removeAll(keepingCapacity: true)
+                watch.replayPending = fileStat.st_size > 0
             }
         }
 
@@ -351,6 +362,7 @@ public final class JSONLTailer: @unchecked Sendable {
                 lastUserPrompt: scan.delta.lastUserPrompt,
                 lastAssistantMessage: scan.delta.lastAssistantMessage,
                 turnStatus: scan.delta.turnStatus,
+                codexTurns: scan.delta.codexTurns,
                 hasActivity: scan.delta.hasActivity,
                 attachmentToken: watch.attachmentToken,
                 filePath: watch.filePath,
@@ -396,6 +408,7 @@ public final class JSONLTailer: @unchecked Sendable {
             }
             public var lastAssistantMessage: String?
             public var turnStatus: ConversationTurnStatus?
+            public var codexTurns: [CodexTurnBoundary] = []
             public var hasActivity = false
             public var taskEvents: [AgentTaskEvent] = []
             // Session metadata (recap + model label).
@@ -588,21 +601,18 @@ public final class JSONLTailer: @unchecked Sendable {
             if let text = codexPublicAssistantText(from: json) {
                 delta.lastAssistantMessage = text
             }
-            switch eventType {
-            case "task_started":
-                delta.lastAssistantMessage = nil
-                delta.turnStatus = .processing
-            case "user_message":
+            if var kind = CodexTurnBoundary.Kind(rawValue: eventType) {
+                // Codex can also put a terminal error inside task_complete.
+                if kind == .completed, let error = payload["error"], !(error is NSNull) { kind = .failed }
+                delta.codexTurns.append(CodexTurnBoundary(kind: kind, turnID: payload["turn_id"] as? String,
+                                                          at: (json["timestamp"] as? String).flatMap(TranscriptTimestamp.parse)))
+                delta.turnStatus = kind == .started ? .processing : .idle
+                if kind == .started { delta.lastAssistantMessage = nil }
+            } else if eventType == "user_message" {
                 delta.lastAssistantMessage = nil
                 if let message = normalizedText(payload["message"]) {
                     delta.lastUserPrompt = message
                 }
-            // "turn_failed" is not in today's codex EventMsg enum — kept as a
-            // forward-compatible guess at the obvious name for a failed turn.
-            case "task_complete", "turn_aborted", "turn_failed":
-                delta.turnStatus = .idle
-            default:
-                break
             }
         case "response_item":
             delta.hasActivity = true

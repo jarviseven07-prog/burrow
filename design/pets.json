@@ -122,12 +122,50 @@
         "................",
         "................"
       ]
+    },
+    "hermes": {
+      "name": "墨笺",
+      "waist": 12,
+      "eyeBg": "f",
+      "pal": {
+        "O": "#e6dfd2",
+        "K": "#1b1a21",
+        "H": "#fffaf0",
+        "s": "#4f4a5e",
+        "C": "#a8a090",
+        "f": "#f2e2d2",
+        "E": "#33307a",
+        "b": "#eaa196",
+        "m": "#b85c55",
+        "P": "#f4efe6",
+        "o": "#9a9386",
+        "q": "#4a4640"
+      },
+      "grid": [
+        ".....OOOOOO.....",
+        "...OOKKHHKKKOO..",
+        "..OKKKKKKHHKKKO.",
+        ".OKKssKKKKKHKKO.",
+        ".oKKKssKKKKKHKo.",
+        ".oKKKKKKKKKKCKo.",
+        ".oKfffffffKKCKo.",
+        ".oKKKfKKKfKKsKo.",
+        ".oKfEfEEffKKsKo.",
+        ".oKfEfEEffKKsKo.",
+        ".oKbfmffbfKKKKo.",
+        "qKKKffffKKKKKKq.",
+        "qKq..ffKKKKKKKKq",
+        "..qKKPffPKKKKKq.",
+        "..qKPKKKKPKKq...",
+        "..qPKKKKKKPKKq.."
+      ]
     }
   },
   "sources": {
     "claude": "clawd",
     "codex": "codex",
     "opencode": "opencode",
-    "google-antigravity": "antigravity"
+    "google-antigravity": "antigravity",
+    "hermes": "hermes"
   }
 }

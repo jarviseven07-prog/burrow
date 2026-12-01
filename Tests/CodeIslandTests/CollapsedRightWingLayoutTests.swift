@@ -91,7 +91,7 @@ final class CollapsedRightWingLayoutTests: XCTestCase {
         let event = try XCTUnwrap(HookEvent(from: try JSONSerialization.data(withJSONObject: payload)))
         responses.append(await startHookRequest { state.handleAskUserQuestion(event, continuation: $0) })
         XCTAssertEqual(state.hiddenPendingQuestionSessionId, "s1", "the question should wait behind the badge")
-        state.glanceCompletionActive = glance
+        if glance { state.enqueueCompletion("s2") }
         return state
     }
 

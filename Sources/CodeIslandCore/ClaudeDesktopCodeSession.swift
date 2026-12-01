@@ -50,6 +50,16 @@ public enum ClaudeDesktopCodeSession {
         return nil
     }
 
+    /// A terminal process launched by a desktop chat can inherit its host ID.
+    /// Only the CLI session registered by the desktop client owns that chat.
+    public static func owns(host: String, cliID: String, supportDirectory: String) -> Bool {
+        struct Owner: Decodable { let cliSessionId: String }
+        guard let path = recordPath(hostSessionId: host, supportDirectory: supportDirectory),
+              let data = FileManager.default.contents(atPath: path),
+              let owner = try? JSONDecoder().decode(Owner.self, from: data) else { return false }
+        return owner.cliSessionId == cliID
+    }
+
     /// The session's name as Claude Desktop's sidebar shows it: the record's
     /// top-level `title`, trimmed; nil when missing or blank.
     public static func title(fromRecord data: Data) -> String? {

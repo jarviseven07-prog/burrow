@@ -58,6 +58,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = PanelWindowController(appState: appState)
         panelController?.showPanel()
 
+        DispatchQueue.global(qos: .utility).async { HermesConnection.upgradeDesktopFilesIfConnected() }
         appState.startSessionDiscovery()
         appState.startCodexAppServerWatcher()
 
@@ -72,6 +73,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                self?.appState.refreshDesktopReadReceipts()
                 self?.checkAndRepairHooks()
             }
         }
@@ -216,7 +218,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func executeShortcut(_ action: ShortcutAction) {
         switch action {
         case .togglePanel:
-            if appState.surface.isExpanded {
+            if !appState.isIslandOnScreen {
+                appState.requestedFullscreenDen = true
+                appState.surface = .sessionList
+                appState.cancelCompletionQueue()
+            } else if appState.surface.isExpanded {
                 appState.closeIsland(cancellingCompletions: false)
             } else {
                 withAnimation(NotchAnimation.open) {

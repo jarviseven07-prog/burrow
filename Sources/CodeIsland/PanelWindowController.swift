@@ -182,6 +182,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     private var autoScreenPoller: Timer?
     private var fullscreenPoller: Timer?
     private var isSessionObservationArmed = false
+    private var completionRun: CompletionRunPanel?
     private var fullscreenLatch = false
     private var settingsObservers: [NSObjectProtocol] = []
     private var globalClickMonitor: Any?
@@ -218,6 +219,8 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         withObservationTracking {
             _ = appState.sessions
             _ = appState.surface
+            _ = appState.completionNotices
+            _ = appState.requestedFullscreenDen
             _ = appState.calledUpCardRequestId
             _ = appState.denShowsSettings
         } onChange: { [weak self] in
@@ -258,8 +261,12 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         self.lastChosenScreenSignature = ScreenDetector.signature(for: screen)
         setupHorizontalDragMonitor()
         updatePosition()
-        panel.orderFrontRegardless()
-        MascotAnimationGate.shared.setPanelVisible(true)
+        appState.refreshFullscreenForCompletion = { [weak self] in
+            guard let self else { return false }
+            self.refreshFullscreen()
+            return self.fullscreenLatch
+        }
+        refreshFullscreen()
 
         // Screen change observer
         NotificationCenter.default.addObserver(
@@ -285,20 +292,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 guard let self = self else { return }
                 self.refreshCurrentScreen()
-                if self.isActiveSpaceFullscreen() {
-                    self.fullscreenLatch = true
-                    self.updateVisibility()
-                    self.startFullscreenExitPoller()
-                } else {
-                    // Non-fullscreen space: clear any stale latch immediately so the panel
-                    // doesn't stay hidden for up to 1.5s while the exit poller catches up (#104).
-                    if self.fullscreenLatch {
-                        self.fullscreenLatch = false
-                        self.fullscreenPoller?.invalidate()
-                        self.fullscreenPoller = nil
-                    }
-                    self.updateVisibility()
-                }
+                self.refreshFullscreen()
             }
         }
 
@@ -311,7 +305,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 guard let self = self else { return }
                 self.refreshCurrentScreen()
-                if !self.fullscreenLatch { self.updateVisibility() }
+                self.refreshFullscreen()
             }
         }
 
@@ -380,6 +374,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         panel.contentView = makeContentView(for: screen)
         lastChosenScreenSignature = ScreenDetector.signature(for: screen)
         updatePosition()
+        refreshFullscreen()
     }
 
     private func refreshCurrentScreen(forceRebuild: Bool = false) {
@@ -618,20 +613,17 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         return ScreenDetector.preferredScreen
     }
 
-    /// Poll every 1.5s while in fullscreen; stop when fullscreen ends
-    private func startFullscreenExitPoller() {
-        fullscreenPoller?.invalidate()
-        fullscreenPoller = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
-            Task { @MainActor in
-                guard let self = self else { timer.invalidate(); return }
-                if !self.isActiveSpaceFullscreen() {
-                    self.fullscreenLatch = false
-                    self.updateVisibility()
-                    timer.invalidate()
-                    self.fullscreenPoller = nil
-                }
+    private func refreshFullscreen() {
+        fullscreenLatch = isActiveSpaceFullscreen()
+        if fullscreenLatch && fullscreenPoller == nil {
+            fullscreenPoller = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshFullscreen() }
             }
+        } else if !fullscreenLatch {
+            fullscreenPoller?.invalidate()
+            fullscreenPoller = nil
         }
+        updateVisibility()
     }
 
     /// Update panel visibility based on settings
@@ -640,19 +632,22 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         let settings = SettingsManager.shared
         // A card a shortcut called up shows over the full-screen app
         // (health check 2026-11-04 #17).
-        if settings.hideInFullscreen && fullscreenLatch && !appState.showsCardOverHiddenIsland {
+        let explicitDen = appState.requestedFullscreenDen && appState.surface == .sessionList
+        if settings.hideInFullscreen && fullscreenLatch && !appState.showsCardOverHiddenIsland && !explicitDen {
             panel.orderOut(nil)
             MascotAnimationGate.shared.setPanelVisible(false)
             appState.isIslandOnScreen = false
+            updateFullscreenCompletion(on: panel)
             return
         }
 
-        if Self.hidesWithNoSession(hideWhenNoSession: settings.hideWhenNoSession,
+        if appState.completionNotices.isEmpty && !explicitDen && Self.hidesWithNoSession(hideWhenNoSession: settings.hideWhenNoSession,
                                    activeSessionCount: appState.activeSessionCount,
                                    showsSettings: appState.denShowsSettings) {
             panel.orderOut(nil)
             MascotAnimationGate.shared.setPanelVisible(false)
             appState.isIslandOnScreen = false
+            completionRun?.stop()
             return
         }
 
@@ -662,6 +657,28 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         MascotAnimationGate.shared.setPanelVisible(true)
         appState.isIslandOnScreen = true
         MascotAnimationGate.shared.setIdleSettled(isIslandSettled())
+        completionRun?.stop()
+    }
+
+    private func updateFullscreenCompletion(on panel: NSPanel) {
+        let pending = appState.completionPets
+        guard !pending.isEmpty else { completionRun?.stop(); return }
+        let screen = chosenScreen()
+        let hasNotch = ScreenDetector.screenHasNotch(screen)
+        let x = hasNotch ? screen.frame.midX : panel.frame.midX
+        let notch = NotchWidthMetrics.effectiveNotchWidth(notchW: ScreenDetector.notchWidth(for: screen),
+                                                        collapsedWidthScale: SettingsDefaults.collapsedWidthScale,
+                                                        hasNotch: hasNotch)
+        let showBar = appState.showsBurrowBar(hideWhenNoSession: SettingsManager.shared.hideWhenNoSession)
+        let residents = showBar ? BurrowResidents.pets(appState: appState, reactions: .shared, animating: false)
+            : BurrowLayout(left: [], right: [], overflow: 0)
+        let ear = residents.collapsedEarWidth(showBar: showBar, hasCompletion: true)
+        let track = CompletionRun.Track(layout: residents, notchWidth: notch, earWidth: ear)
+        let lip = CompletionRunLip(run: appState.completionRun, pending: pending, track: track,
+                                   bandHeight: ScreenDetector.topBarHeight(for: screen), hasNotch: hasNotch,
+                                   showsResidents: false)
+        if completionRun == nil { completionRun = CompletionRunPanel() }
+        completionRun?.show(lip, on: screen, centerX: x)
     }
 
     /// "Hide when no session" hides the panel while nothing runs — but not
@@ -686,8 +703,16 @@ class PanelWindowController: NSObject, NSWindowDelegate {
               frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
 
         let screen = chosenScreen()
+        guard let display = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+        let displayBounds = CGDisplayBounds(display.uint32Value)
 
-        // Primary: check if frontmost app has a window covering the entire screen
+        // Safari's native video window can start below the camera band.
+        // CG uses a top-left origin, so the notch inset applies to minY.
+        let visible = screen.visibleFrame
+        let dockInset = max(visible.minY - screen.frame.minY,
+                            visible.minX - screen.frame.minX, screen.frame.maxX - visible.maxX)
+
+        // Use on-screen windows only: a fullscreen Safari Space can exist in the background.
         if let windowList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
         ) as? [[String: Any]] {
@@ -696,15 +721,42 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                       pid == frontApp.processIdentifier,
                       let layer = window[kCGWindowLayer as String] as? Int, layer == 0,
                       let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                      let w = bounds["Width"] as? CGFloat,
-                      let h = bounds["Height"] as? CGFloat else { continue }
-                if w >= screen.frame.width && h >= screen.frame.height {
+                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+                if Self.coversDisplay(window: rect, display: displayBounds, notchInset: screen.safeAreaInsets.top,
+                                      fullscreenBelowNotch: dockInset > 2 || NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+                                          || Self.focusedWindowIsFullscreen(frontApp.processIdentifier)) {
                     return true
                 }
             }
         }
 
         return false
+    }
+
+    nonisolated static func coversDisplay(window: CGRect, display: CGRect, notchInset: CGFloat = 0,
+                                          fullscreenBelowNotch: @autoclosure () -> Bool = false) -> Bool {
+        let bounds = window.insetBy(dx: -1, dy: -1)
+        if bounds.contains(display) { return true }
+        guard notchInset > 0, notchInset < display.height else { return false }
+        let belowNotch = CGRect(x: display.minX, y: display.minY + notchInset,
+                                width: display.width, height: display.height - notchInset)
+        return bounds.contains(belowNotch) && fullscreenBelowNotch()
+    }
+
+    /// With an auto-hidden Dock, a zoomed desktop window may be as big as a
+    /// video. Ask for the focused window's fullscreen flag only if geometry
+    /// is ambiguous and accessibility access is already available.
+    private static func focusedWindowIsFullscreen(_ pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let window = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.1)
+        var full: CFTypeRef?
+        return AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &full) == .success && full as? Bool == true
     }
 
     /// Whether the island currently holds keyboard focus. It only becomes key

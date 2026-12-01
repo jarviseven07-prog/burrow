@@ -14,6 +14,7 @@ public struct SessionSnapshot: Sendable {
         "claude",
         "codex",
         "opencode",
+        "hermes",
         "google-antigravity",
     ]
 
@@ -371,6 +372,7 @@ public struct SessionSnapshot: Sendable {
     /// Bundle IDs of native apps (not terminals)
     private static let appBundleNames: [String: String] = [
         "com.openai.codex": "Codex",
+        "com.nousresearch.hermes-bundled": "Hermes",
         "ai.opencode.desktop": "OpenCode",
         "com.google.antigravity": "Antigravity",
         // Claude Code Desktop (#211): local Code-tab sessions run the same engine
@@ -382,6 +384,7 @@ public struct SessionSnapshot: Sendable {
     /// Used by isNativeAppMode to tell the app's own agent from a CLI in its terminal.
     private static let appBundleSources: [String: String] = [
         "com.openai.codex": "codex",
+        "com.nousresearch.hermes-bundled": "hermes",
         "ai.opencode.desktop": "opencode",
         // Google Antigravity IDE — its integrated terminal launches the agy CLI,
         // whose hooks report --source google-antigravity (#215).

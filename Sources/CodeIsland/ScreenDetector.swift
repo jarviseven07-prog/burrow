@@ -63,7 +63,11 @@ struct ScreenDetector {
 
         if let index = autoPreferredIndex(
             candidates: candidates,
-            activeWindowBounds: frontmostApplicationWindowBounds()
+            activeWindowBounds: frontmostApplicationWindowBounds().map { bounds in
+                // WindowServer uses a top-left origin on the primary display; AppKit uses bottom-left.
+                CGRect(x: bounds.minX, y: screens[0].frame.maxY - bounds.maxY,
+                       width: bounds.width, height: bounds.height)
+            }
         ), index < screens.count {
             return screens[index]
         }

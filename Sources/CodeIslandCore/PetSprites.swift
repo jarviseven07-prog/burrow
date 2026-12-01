@@ -6,6 +6,7 @@ public enum PetSpecies: String, CaseIterable, Sendable {
     case codex
     case opencode
     case antigravity
+    case hermes
 }
 
 extension PetSpecies {
@@ -16,6 +17,7 @@ extension PetSpecies {
         case .codex: return "Codex 云朵头"
         case .opencode: return "OpenCode 方环"
         case .antigravity: return "Antigravity 渐变拱门"
+        case .hermes: return "墨笺"
         }
     }
 
@@ -97,6 +99,25 @@ extension PetSpecies {
                 "................",
                 "................"
             ], palette: ["B": 0x4D80F2, "G": 0x9959E6, "H": 0xE6668C, "I": 0xF2994D, "E": 0x0E1230, "K": 0x0E1230], eyeBackground: "B", waist: 9)
+        case .hermes:
+            return PetSprite(rows: [
+                ".....OOOOOO.....",
+                "...OOKKHHKKKOO..",
+                "..OKKKKKKHHKKKO.",
+                ".OKKssKKKKKHKKO.",
+                ".oKKKssKKKKKHKo.",
+                ".oKKKKKKKKKKCKo.",
+                ".oKfffffffKKCKo.",
+                ".oKKKfKKKfKKsKo.",
+                ".oKfEfEEffKKsKo.",
+                ".oKfEfEEffKKsKo.",
+                ".oKbfmffbfKKKKo.",
+                "qKKKffffKKKKKKq.",
+                "qKq..ffKKKKKKKKq",
+                "..qKKPffPKKKKKq.",
+                "..qKPKKKKPKKq...",
+                "..qPKKKKKKPKKq.."
+            ], palette: ["O": 0xE6DFD2, "K": 0x1B1A21, "H": 0xFFFAF0, "s": 0x4F4A5E, "C": 0xA8A090, "f": 0xF2E2D2, "E": 0x33307A, "b": 0xEAA196, "m": 0xB85C55, "P": 0xF4EFE6, "o": 0x9A9386, "q": 0x4A4640], eyeBackground: "f", waist: 12)
         }
     }
 
@@ -106,5 +127,6 @@ extension PetSpecies {
         "codex": .codex,
         "opencode": .opencode,
         "google-antigravity": .antigravity,
+        "hermes": .hermes,
     ]
 }

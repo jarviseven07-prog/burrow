@@ -12,6 +12,11 @@ struct NotchIslandGeometry: Equatable {
     var bottomRadius: CGFloat
     var expanded: Bool
 
+    static func collapsed(width: CGFloat, height: CGFloat) -> Self {
+        Self(centerOffset: 0, width: width, height: height, topExtension: 3,
+             bottomRadius: BurrowLipMetrics.bottomRadius, expanded: false)
+    }
+
     /// The island's body in screen points for a panel window at
     /// `panelFrame`, placed as the driver places it: hanging from the
     /// window's top, centred plus `centerOffset`. The window itself is far
