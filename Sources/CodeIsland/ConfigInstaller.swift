@@ -962,6 +962,17 @@ struct ConfigInstaller {
         if !fm.fileExists(atPath: srcPath) { srcPath = execDir + "/codeisland-bridge" }
         guard fm.fileExists(atPath: srcPath) else { return }
 
+        // Skip redundant copy/replace on every 60–300s verify cycle when the
+        // installed bridge binary already matches the bundled binary.
+        if fm.fileExists(atPath: bridgePath),
+           let srcAttrs = try? fm.attributesOfItem(atPath: srcPath),
+           let dstAttrs = try? fm.attributesOfItem(atPath: bridgePath),
+           (srcAttrs[.size] as? NSNumber) == (dstAttrs[.size] as? NSNumber),
+           fm.contentsEqual(atPath: srcPath, andPath: bridgePath) {
+            stripQuarantine(bridgePath)
+            return
+        }
+
         // Atomic replace: copy to temp file first, then rename (overwrites atomically)
         let tmpPath = bridgePath + ".tmp.\(ProcessInfo.processInfo.processIdentifier)"
         do {

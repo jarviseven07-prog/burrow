@@ -194,7 +194,8 @@ struct CompletionRunLip: View {
     var body: some View {
         let eligible = track.eligible(pending)
         let visible = gate.isAwake && gate.isPanelVisible == showsResidents && !isExpanded()
-        let schedule = AnimationTimelineSchedule(minimumInterval: 1.0 / 30, paused: !visible || eligible.isEmpty)
+        let paused = !visible || eligible.isEmpty || (gate.reduceMotion && eligible.count <= 1)
+        let schedule = AnimationTimelineSchedule(minimumInterval: PetState.celebrate.frameInterval, paused: paused)
         TimelineView(schedule) { context in
             // The animation closure can still be called during the old lip's
             // exit transition. Consult the live surface before drawing a run.
@@ -227,7 +228,7 @@ final class CompletionRunPanel: NSPanel {
         hasShadow = false
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
-        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) - 1)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         animationBehavior = .none
         hosting.sizingOptions = []
@@ -242,7 +243,7 @@ final class CompletionRunPanel: NSPanel {
         if frame != target { setFrame(target, display: true) }
         shape.apply(.collapsed(width: width, height: height), spring: nil)
         hosting.rootView = AnyView(lip)
-        if !isVisible { orderFrontRegardless() }
+        orderFrontRegardless()
     }
 
     func stop() {

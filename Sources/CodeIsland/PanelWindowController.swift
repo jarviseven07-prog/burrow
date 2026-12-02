@@ -185,6 +185,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     private var completionRun: CompletionRunPanel?
     private var fullscreenLatch = false
     private var settingsObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var globalClickMonitor: Any?
     private var lastChosenScreenSignature = ""
     private var isAnimatingScreenHop = false
@@ -195,6 +196,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
     private var lastDisplayChoice = ""
     private var lastNotchHeightMode = SettingsDefaults.notchHeightMode
     private var lastCustomNotchHeight = SettingsDefaults.customNotchHeight
+    private var lastLayoutDefaultsKey = ""
 
     init(appState: AppState) {
         self.appState = appState
@@ -245,6 +247,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.isFloatingPanel = true
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.acceptsMouseMovedEvents = true
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
         panel.backgroundColor = .clear
@@ -269,22 +272,24 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         refreshFullscreen()
 
         // Screen change observer
-        NotificationCenter.default.addObserver(
+        settingsObservers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshCurrentScreen(forceRebuild: true)
+                self?.configureAutoScreenPolling()
                 // macOS may not have finished updating NSScreen.screens when the notification fires.
                 // Rebuild again after a short delay to pick up the final screen configuration.
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 self?.refreshCurrentScreen(forceRebuild: true)
+                self?.configureAutoScreenPolling()
             }
-        }
+        })
 
-        // Active space change — check fullscreen
-        NSWorkspace.shared.notificationCenter.addObserver(
+        // Active space change — check fullscreen and re-assert front on the new Space
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
@@ -293,11 +298,17 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                 guard let self = self else { return }
                 self.refreshCurrentScreen()
                 self.refreshFullscreen()
+                if let panel = self.panel, panel.isVisible {
+                    panel.orderFrontRegardless()
+                }
+                if let run = self.completionRun, run.isVisible {
+                    run.orderFrontRegardless()
+                }
             }
-        }
+        })
 
         // Frontmost app change
-        NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -307,7 +318,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                 self.refreshCurrentScreen()
                 self.refreshFullscreen()
             }
-        }
+        })
 
         // Observe session changes via @Observable tracking
         armSessionObservation()
@@ -457,10 +468,23 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func currentLayoutDefaultsKey() -> String {
+        let d = UserDefaults.standard
+        return [
+            "\(d.bool(forKey: SettingsKey.hideInFullscreen))",
+            "\(d.bool(forKey: SettingsKey.hideWhenNoSession))",
+            "\(d.bool(forKey: SettingsKey.allowHorizontalDrag))",
+            "\(d.bool(forKey: SettingsKey.avoidMenuBarIcons))",
+            "\(d.double(forKey: SettingsKey.panelHorizontalOffset))",
+            "\(d.integer(forKey: SettingsKey.maxVisibleSessions))",
+        ].joined(separator: "|")
+    }
+
     private func observeSettingsChanges() {
         lastDisplayChoice = SettingsManager.shared.displayChoice
         lastNotchHeightMode = SettingsManager.shared.notchHeightMode.rawValue
         lastCustomNotchHeight = SettingsManager.shared.customNotchHeight
+        lastLayoutDefaultsKey = currentLayoutDefaultsKey()
         let observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
@@ -481,6 +505,9 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                     self.lastCustomNotchHeight = newCustomHeight
                     self.refreshCurrentScreen(forceRebuild: true)
                 } else {
+                    let layoutKey = self.currentLayoutDefaultsKey()
+                    guard layoutKey != self.lastLayoutDefaultsKey else { return }
+                    self.lastLayoutDefaultsKey = layoutKey
                     self.updateVisibility()
                     self.updatePosition()
                 }
@@ -493,7 +520,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         autoScreenPoller?.invalidate()
         autoScreenPoller = nil
 
-        guard SettingsManager.shared.displayChoice == "auto" else { return }
+        guard SettingsManager.shared.displayChoice == "auto", NSScreen.screens.count > 1 else { return }
 
         // Screen-parameter / Space-change / frontmost-app notifications already cover the
         // common cases. This poller is a fallback for the rare path where a window is
@@ -793,6 +820,9 @@ class PanelWindowController: NSObject, NSWindowDelegate {
         fullscreenPoller?.invalidate()
         for observer in settingsObservers {
             NotificationCenter.default.removeObserver(observer)
+        }
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         if let monitor = globalClickMonitor {
             NSEvent.removeMonitor(monitor)

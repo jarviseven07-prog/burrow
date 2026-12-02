@@ -42,7 +42,7 @@ struct BurrowDenBack: View {
     /// The agents Burrow is for, in the den's order.
     static let agents = [
         Agent(source: "claude", label: "Claude"), Agent(source: "codex", label: "Codex"),
-        HermesConnection.available ? Agent(source: "hermes", label: "Hermes") : Agent(source: "opencode", label: "OpenCode"),
+        Agent(source: "opencode", label: "OpenCode"),
         Agent(source: "google-antigravity", label: "Antigravity"),
     ]
     static let shortcuts: [ShortcutAction] = [.togglePanel, .approve, .deny]
@@ -79,16 +79,13 @@ struct BurrowDenBack: View {
                 // Which moments make a sound.
                 row {
                     HStack(spacing: 6) {
-                        BurrowChip(text: l10n["burrow_back_sound_start"], isOn: $soundStart)
-                        BurrowChip(text: l10n["burrow_back_sound_done"], isOn: $soundDone)
-                        BurrowChip(text: l10n["burrow_back_sound_error"], isOn: $soundError)
-                        BurrowChip(text: l10n["burrow_back_sound_approval"], isOn: $soundApproval)
+                        BurrowChip(text: l10n["burrow_back_sound_start"], isOn: $soundStart, muted: !soundEnabled)
+                        BurrowChip(text: l10n["burrow_back_sound_done"], isOn: $soundDone, muted: !soundEnabled)
+                        BurrowChip(text: l10n["burrow_back_sound_error"], isOn: $soundError, muted: !soundEnabled)
+                        BurrowChip(text: l10n["burrow_back_sound_approval"], isOn: $soundApproval, muted: !soundEnabled)
                     }
                     Spacer(minLength: 0)
                 }
-                // No row-wide fade: fading a filled chip left its dark text on
-                // grey, unreadable (Jarvis, 12-02). The chips dim themselves.
-                .disabled(!soundEnabled)
                 row {
                     Text(l10n["burrow_back_login"]).font(Burrow.font(12.5, .semibold)).foregroundStyle(Burrow.ink)
                     Spacer(minLength: 0)
@@ -293,42 +290,57 @@ struct BurrowDenBack: View {
 }
 
 /// A small on/off word: filled warm white when on, an outline when off.
-/// Disabled (sound muted), it stays readable: no fill, an "on" word in grey
-/// with a grey outline, an "off" word fainter — never dark text on faded grey.
+/// Muted (master sound off), it avoids SwiftUI's `.disabled` opacity wash so
+/// both "on" and "off" labels remain crisp and distinguishable on pure black,
+/// while still allowing the user to pre-configure which moments will chime.
 struct BurrowChip: View {
     let text: String
     @Binding var isOn: Bool
+    var muted: Bool = false
     @Environment(\.isEnabled) private var isEnabled
+
+    private var active: Bool { isEnabled && !muted }
 
     var body: some View {
         Button { withAnimation(Burrow.settle) { isOn.toggle() } } label: {
             Text(text)
                 .font(Burrow.font(11, .semibold))
-                .foregroundStyle(Self.textColor(isOn: isOn, enabled: isEnabled))
+                .foregroundStyle(Self.textColor(isOn: isOn, enabled: active))
                 .padding(.horizontal, 9)
                 .frame(height: 20)
-                .background(Capsule().fill(isOn && isEnabled ? Burrow.ink : Color.clear))
-                .overlay(Capsule().strokeBorder(Self.edgeColor(isOn: isOn, enabled: isEnabled)))
+                .background(Capsule().fill(Self.fillColor(isOn: isOn, enabled: active)))
+                .overlay(Capsule().strokeBorder(Self.edgeColor(isOn: isOn, enabled: active)))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
 
+    static let mutedOnText = Color(red: 0.784, green: 0.761, blue: 0.722)   // #C8C2B8 (~11.5:1 on black)
+    static let mutedOffText = Color(red: 0.541, green: 0.518, blue: 0.486)  // #8A847C (~5.6:1 on black)
+
     static func textColor(isOn: Bool, enabled: Bool) -> Color {
         switch (enabled, isOn) {
         case (true, true): return Burrow.onInk
         case (true, false): return Burrow.dim
-        case (false, true): return Burrow.dim
-        case (false, false): return Burrow.dim.opacity(0.45)
+        case (false, true): return mutedOnText
+        case (false, false): return mutedOffText
+        }
+    }
+
+    static func fillColor(isOn: Bool, enabled: Bool) -> Color {
+        switch (enabled, isOn) {
+        case (true, true): return Burrow.ink
+        case (false, true): return Color.white.opacity(0.11)
+        case (_, false): return Color.clear
         }
     }
 
     static func edgeColor(isOn: Bool, enabled: Bool) -> Color {
         switch (enabled, isOn) {
         case (true, true): return Burrow.ink
-        case (true, false): return Color.white.opacity(0.18)
-        case (false, true): return Burrow.dim.opacity(0.5)
-        case (false, false): return Color.white.opacity(0.08)
+        case (true, false): return Color.white.opacity(0.22)
+        case (false, true): return Color.white.opacity(0.32)
+        case (false, false): return Color.white.opacity(0.16)
         }
     }
 }
@@ -359,17 +371,20 @@ struct BurrowSlider: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
-            let x = CGFloat(min(max(value, 0), 1)) * w
+            let r: CGFloat = 6
+            let w = max(geo.size.width, r * 2)
+            let span = max(w - r * 2, 1)
+            let clamped = CGFloat(min(max(value, 0), 1))
+            let cx = r + clamped * span
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12)).frame(height: 2)
-                Capsule().fill(Burrow.ink).frame(width: x, height: 2)
-                Circle().fill(Burrow.ink).frame(width: 12, height: 12).offset(x: x - 6)
+                Capsule().fill(Color.white.opacity(0.12)).frame(height: 2).padding(.horizontal, r)
+                Capsule().fill(Burrow.ink).frame(width: max(0, cx - r), height: 2).offset(x: r)
+                Circle().fill(Burrow.ink).frame(width: r * 2, height: r * 2).offset(x: cx - r)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                value = Double(min(max(g.location.x / max(w, 1), 0), 1))
+                value = Double(min(max((g.location.x - r) / span, 0), 1))
             })
         }
         .frame(height: 18)

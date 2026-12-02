@@ -197,24 +197,35 @@ final class MascotSleepClock: ObservableObject {
 
 // MARK: - Environment plumbing
 
-private struct MascotAnimationsActiveKey: EnvironmentKey {
-    static let defaultValue: Bool = true
+private struct MascotAnimationsActiveOverrideKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
 }
 
-private struct MascotAnimationEpochKey: EnvironmentKey {
-    static let defaultValue: Int = 0
+private struct MascotAnimationEpochOverrideKey: EnvironmentKey {
+    static let defaultValue: Int? = nil
 }
 
 extension EnvironmentValues {
     /// Whether the mascot's per-frame redraw loops should run.
+    /// When not explicitly overridden, `MascotTimeline` reads `MascotAnimationGate.shared`.
+    var mascotAnimationsActiveOverride: Bool? {
+        get { self[MascotAnimationsActiveOverrideKey.self] }
+        set { self[MascotAnimationsActiveOverrideKey.self] = newValue }
+    }
+
     var mascotAnimationsActive: Bool {
-        get { self[MascotAnimationsActiveKey.self] }
-        set { self[MascotAnimationsActiveKey.self] = newValue }
+        get { self[MascotAnimationsActiveOverrideKey.self] ?? true }
+        set { self[MascotAnimationsActiveOverrideKey.self] = newValue }
     }
 
     /// Identity bumped on wake / re-show so periodic schedules re-anchor.
+    var mascotAnimationEpochOverride: Int? {
+        get { self[MascotAnimationEpochOverrideKey.self] }
+        set { self[MascotAnimationEpochOverrideKey.self] = newValue }
+    }
+
     var mascotAnimationEpoch: Int {
-        get { self[MascotAnimationEpochKey.self] }
-        set { self[MascotAnimationEpochKey.self] = newValue }
+        get { self[MascotAnimationEpochOverrideKey.self] ?? 0 }
+        set { self[MascotAnimationEpochOverrideKey.self] = newValue }
     }
 }

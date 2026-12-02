@@ -27,17 +27,20 @@ struct MascotTimeline<Content: View>: View {
     @ViewBuilder let content: (Double) -> Content
 
     @Environment(\.mascotSpeed) private var speed
-    @Environment(\.mascotAnimationsActive) private var animationsActive
-    @Environment(\.mascotAnimationEpoch) private var animationEpoch
+    @Environment(\.mascotAnimationsActiveOverride) private var animationsActiveOverride
+    @Environment(\.mascotAnimationEpochOverride) private var animationEpochOverride
     @Environment(\.mascotStaticTime) private var staticTimeOverride
+    @ObservedObject private var gate = MascotAnimationGate.shared
     @ObservedObject private var sleepClock = MascotSleepClock.shared
 
     var body: some View {
-        if animationsActive {
+        let active = animationsActiveOverride ?? gate.animationsActive
+        let epoch = animationEpochOverride ?? gate.epoch
+        if active {
             TimelineView(.periodic(from: .now, by: max(interval, Self.minInterval))) { ctx in
                 content(ctx.date.timeIntervalSinceReferenceDate * speed)
             }
-            .id(animationEpoch)
+            .id(epoch)
         } else {
             // Settled: the sleep clock's slow tick while it runs, else one still frame.
             content(staticTimeOverride ?? sleepClock.time.map { $0 * speed } ?? staticTime)

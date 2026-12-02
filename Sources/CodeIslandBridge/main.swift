@@ -113,17 +113,21 @@ func bundleIdentifier(forExecutable path: String) -> String? {
 }
 
 func debugLog(_ message: String) {
+    let env = ProcessInfo.processInfo.environment
+    // Only write debug logs when explicitly enabled via CODEISLAND_DEBUG=1 or
+    // redirected by tests via CODEISLAND_BRIDGE_LOG — never unconditionally
+    // dump raw hook payloads into /tmp/codeisland-bridge.log.
+    guard env["CODEISLAND_DEBUG"] == "1" || env["CODEISLAND_BRIDGE_LOG"] != nil else { return }
     let ts = ISO8601DateFormatter().string(from: Date())
     let line = "[\(ts)] \(message)\n"
-    // CODEISLAND_BRIDGE_LOG moves the log: the tests that run this binary point
-    // it at a temp file, so their payloads stay out of the log real hooks append to.
-    let path = ProcessInfo.processInfo.environment["CODEISLAND_BRIDGE_LOG"] ?? "/tmp/codeisland-bridge.log"
+    let path = env["CODEISLAND_BRIDGE_LOG"] ?? "/tmp/codeisland-bridge.log"
     if let handle = FileHandle(forWritingAtPath: path) {
         handle.seekToEndOfFile()
         handle.write(Data(line.utf8))
         handle.closeFile()
     } else {
-        FileManager.default.createFile(atPath: path, contents: Data(line.utf8))
+        FileManager.default.createFile(atPath: path, contents: Data(line.utf8),
+                                       attributes: [.posixPermissions: 0o600])
     }
 }
 

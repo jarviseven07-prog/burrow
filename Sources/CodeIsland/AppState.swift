@@ -345,6 +345,7 @@ final class AppState {
     @ObservationIgnored private var excludedCodexTurns: [CodexReadTarget: Date] = [:]
     @ObservationIgnored private var hermesVisits: [String: Date] = [:]
     @ObservationIgnored private var checkingDesktopReadReceipts = false
+    @ObservationIgnored private var needsDesktopReadReceiptRecheck = false
 
     /// A Stop hook and a rollout row can both report the same Codex turn,
     /// even on opposite sides of the user opening the den.
@@ -844,13 +845,16 @@ final class AppState {
         let codexPollIntervalElapsed = lastCodexDesktopDiscoveryPollAt.map {
             discoveryPollNow.timeIntervalSince($0) >= 6
         } ?? true
-        if codexPollIntervalElapsed, Self.shouldPollCodexDesktopDiscovery(
-            runningBundleIdentifiers: runningBundleIds(),
-            lastPollAt: lastCodexDesktopDiscoveryPollAt,
-            now: discoveryPollNow
-        ) {
+        if codexPollIntervalElapsed {
+            let shouldPoll = Self.shouldPollCodexDesktopDiscovery(
+                runningBundleIdentifiers: runningBundleIds(),
+                lastPollAt: lastCodexDesktopDiscoveryPollAt,
+                now: discoveryPollNow
+            )
             lastCodexDesktopDiscoveryPollAt = discoveryPollNow
-            requestCodexDesktopDiscoveryScan()
+            if shouldPoll {
+                requestCodexDesktopDiscoveryScan()
+            }
         }
 
         // 4. Remove finished conversations a few minutes after they finish —
@@ -1344,7 +1348,14 @@ final class AppState {
     }
 
     func refreshDesktopReadReceipts() {
-        guard !completionNotices.isEmpty, !checkingDesktopReadReceipts else { return }
+        guard !completionNotices.isEmpty else {
+            needsDesktopReadReceiptRecheck = false
+            return
+        }
+        if checkingDesktopReadReceipts {
+            needsDesktopReadReceiptRecheck = true
+            return
+        }
         // Codex marks the displayed conversation read only while its window has
         // focus. The receipt may land after the user has switched back to Safari.
         let targets = Set(pendingCodexReadTargets.values)
@@ -1357,6 +1368,7 @@ final class AppState {
         guard !targets.isEmpty || !notices.isEmpty else { return }
         let claudeFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.anthropic.claudefordesktop"
         checkingDesktopReadReceipts = true
+        needsDesktopReadReceiptRecheck = false
         Task { [weak self] in
             let (codex, viewed) = await Task.detached(priority: .utility) {
                 let codex = targets.isEmpty ? [] : Self.readCodexCompletions(targets, roots: Self.codexStateRoots())
@@ -1372,9 +1384,14 @@ final class AppState {
                 }
                 return (codex, viewed)
             }.value
-            self?.acknowledgeCodexCompletions(codex)
-            for (conversation, at) in viewed { self?.acknowledgeDesktopConversation(conversation, at: at) }
-            self?.checkingDesktopReadReceipts = false
+            guard let self else { return }
+            self.acknowledgeCodexCompletions(codex)
+            for (conversation, at) in viewed { self.acknowledgeDesktopConversation(conversation, at: at) }
+            self.checkingDesktopReadReceipts = false
+            if self.needsDesktopReadReceiptRecheck {
+                self.needsDesktopReadReceiptRecheck = false
+                self.refreshDesktopReadReceipts()
+            }
         }
     }
 
@@ -1908,6 +1925,12 @@ final class AppState {
 
         if sessions[sessionId] == nil {
             sessions[sessionId] = SessionSnapshot()
+        }
+
+        if normalizedEventName == "UserPromptSubmit", event.agentId == nil {
+            if completionNotices.removeValue(forKey: sessionId) != nil, completionNotices.isEmpty {
+                completionRun.reset()
+            }
         }
 
         let turnID = event.rawJSON["turn_id"] as? String

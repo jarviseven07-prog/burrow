@@ -51,6 +51,9 @@ struct ScreenDetector {
         guard !screens.isEmpty else {
             return NSScreen.main ?? NSScreen()
         }
+        if screens.count == 1 {
+            return screens[0]
+        }
 
         let mainScreen = NSScreen.main
         let candidates = screens.map { screen in

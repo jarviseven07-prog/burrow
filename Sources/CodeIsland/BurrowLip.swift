@@ -353,10 +353,13 @@ struct BurrowLayout: Equatable {
     var overflow: Int
 
     /// Both the collapsed shell and its completion runner use these same ears.
+    /// When a completion pet keeps jumping after its row aged out (3 min), keep
+    /// at least one full pet slot so the jumping sprite isn't clipped to 12pt.
     func collapsedEarWidth(showBar: Bool, hasCompletion: Bool) -> CGFloat {
-        guard showBar else { return BurrowEmptyLip.earWidth }
+        let singlePetEar = BurrowLipMetrics.earWidth(pets: 1, hasOverflow: false)
+        guard showBar else { return hasCompletion ? singlePetEar : BurrowEmptyLip.earWidth }
         let ear = BurrowLipMetrics.earWidth(left: left.count, right: right.count, hasOverflow: overflow > 0)
-        return ear == 0 && hasCompletion ? BurrowEmptyLip.earWidth : ear
+        return ear == 0 && hasCompletion ? singlePetEar : ear
     }
 
     /// Every pet shown, alternating sides from the notch outward.
@@ -717,21 +720,30 @@ struct BurrowSpark: View {
     var still = false
 
     var body: some View {
-        MascotTimeline(interval: Self.period / 2, staticTime: Self.period / 2) { t in
-            let twinkling = still || Int(t / (Self.period / 2)) % 2 == 1
-            let cell = Burrow.petCell
-            Canvas { ctx, _ in
-                for (j, row) in Self.rows(twinkling: twinkling).enumerated() {
-                    for (i, px) in row.enumerated() where px != "." {
-                        ctx.fill(Path(CGRect(x: CGFloat(i) * cell, y: CGFloat(j) * cell, width: cell, height: cell)),
-                                 with: .color(px == "b" ? Burrow.spark : Burrow.spark.opacity(0.5)))
-                    }
+        Group {
+            if still {
+                sparkCanvas(twinkling: true)
+            } else {
+                MascotTimeline(interval: Self.period / 2, staticTime: Self.period / 2) { t in
+                    sparkCanvas(twinkling: Int(t / (Self.period / 2)) % 2 == 1)
                 }
             }
-            .frame(width: 3 * cell, height: 3 * cell)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func sparkCanvas(twinkling: Bool) -> some View {
+        let cell = Burrow.petCell
+        return Canvas { ctx, _ in
+            for (j, row) in Self.rows(twinkling: twinkling).enumerated() {
+                for (i, px) in row.enumerated() where px != "." {
+                    ctx.fill(Path(CGRect(x: CGFloat(i) * cell, y: CGFloat(j) * cell, width: cell, height: cell)),
+                             with: .color(px == "b" ? Burrow.spark : Burrow.spark.opacity(0.5)))
+                }
+            }
+        }
+        .frame(width: 3 * cell, height: 3 * cell)
     }
 }
 
@@ -795,9 +807,9 @@ struct BurrowEmptyLip: View {
     var body: some View {
         HStack(spacing: 0) {
             // Still (animations gated off), it rests on an open-eyed frame:
-            // t = 0 would be the blink.
-            MascotTimeline(interval: 0.25, staticTime: 0.25) { t in
-                let blink = Int(t / 0.25) % 24 == 0
+            // t = 0 would be the blink. Step aligns with MascotSleepClock (0.4s).
+            MascotTimeline(interval: 0.4, staticTime: 0.4) { t in
+                let blink = Int(t / 0.4) % 15 == 0
                 HStack(spacing: 3) {
                     ForEach(0..<2, id: \.self) { _ in
                         Capsule()

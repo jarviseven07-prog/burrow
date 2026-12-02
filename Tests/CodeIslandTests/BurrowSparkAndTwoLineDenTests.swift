@@ -230,7 +230,7 @@ final class BurrowSparkAndTwoLineDenTests: XCTestCase {
                 (0..<image.height).contains { y in pixels[(y * image.width + x) * 4 + 3] != 0 }
             }
         }
-        XCTAssertEqual(ear, BurrowEmptyLip.earWidth)
+        XCTAssertEqual(ear, BurrowLipMetrics.earWidth(pets: 1, hasOverflow: false))
         let crouch = try image(0, hasNotch: true)
         XCTAssertEqual(CGFloat(crouch.width), track.width)
         for phase in [0, 0.15, 0.3, 0.5, 0.9] {

@@ -603,6 +603,11 @@ struct NotchPanelView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardSpace.recordWindowHeight($0) }
         .environment(cardSpace)
         .environment(\.burrowNamespace, burrowNamespace)
+        .preferredColorScheme(.dark)
+        .onDisappear {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+        }
         // Surface changes made without their own transaction (auto-expanded
         // cards, click-to-close…) still animate — with the spring for their
         // direction. A fixed `.open` here also overrode every explicit close,
@@ -1025,7 +1030,7 @@ private struct NotchCardButton: View {
 
     private var foreground: Color {
         switch role {
-        case .primary: return NotchCardPalette.allowText.opacity(isEnabled ? 1 : 0.6)
+        case .primary: return isEnabled ? NotchCardPalette.allowText : Burrow.dim
         case .destructive: return NotchCardPalette.deny
         case .secondary: return Burrow.ink.opacity(0.88)
         case .quiet: return hovering ? Burrow.ink : Burrow.dim
@@ -1035,7 +1040,7 @@ private struct NotchCardButton: View {
     private var fill: Color {
         switch role {
         case .primary:
-            guard isEnabled else { return NotchCardPalette.allowFill.opacity(0.35) }
+            guard isEnabled else { return .clear }
             return hovering ? NotchCardPalette.allowFillHover : NotchCardPalette.allowFill
         case .destructive: return hovering ? Burrow.hover : .clear
         case .secondary: return hovering ? Burrow.hover : .clear
@@ -1045,7 +1050,7 @@ private struct NotchCardButton: View {
 
     private var stroke: Color {
         switch role {
-        case .primary: return .clear
+        case .primary: return isEnabled ? .clear : Color.white.opacity(0.22)
         case .destructive: return Burrow.line.opacity(hovering ? 2 : 1.4)
         case .secondary: return Burrow.line.opacity(hovering ? 2 : 1.4)
         case .quiet: return .clear

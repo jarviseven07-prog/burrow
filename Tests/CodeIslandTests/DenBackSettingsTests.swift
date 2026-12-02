@@ -82,16 +82,19 @@ extension DenBackSettingsTests {
         XCTAssertTrue(item.contains("AppDelegate.shared?.showSettings()"))
     }
 
-    /// 12-02: with the sound muted, the whole chip row was faded to 35 %, so
-    /// an "on" chip became dark text on grey and could not be read. The row
-    /// is no longer faded; a disabled chip drops its fill and keeps its word
-    /// in a readable grey.
+    /// 12-02: with the sound muted, row-wide `.opacity` and `.disabled`
+    /// doubly faded the chips until their text vanished into the black island.
+    /// Chips now take `muted: !soundEnabled` without `.disabled` opacity wash,
+    /// keeping crisp contrast on black for both on and off states.
     func testMutedSoundChipsStayReadable() throws {
         let back = try source("BurrowDenBack.swift")
         XCTAssertFalse(back.contains(".opacity(soundEnabled ? 1 : 0.35)\n                .disabled(!soundEnabled)"),
                        "no row-wide fade over the chips")
-        XCTAssertTrue(back.contains("@Environment(\\.isEnabled) private var isEnabled"))
-        XCTAssertEqual(BurrowChip.textColor(isOn: true, enabled: false), Burrow.dim, "no dark on-ink text without its fill")
+        XCTAssertFalse(back.contains(".disabled(!soundEnabled)"),
+                       "no SwiftUI .disabled double-dimming over BurrowChip")
+        XCTAssertTrue(back.contains("muted: !soundEnabled"))
+        XCTAssertEqual(BurrowChip.textColor(isOn: true, enabled: false), BurrowChip.mutedOnText)
+        XCTAssertEqual(BurrowChip.textColor(isOn: false, enabled: false), BurrowChip.mutedOffText)
         XCTAssertEqual(BurrowChip.textColor(isOn: true, enabled: true), Burrow.onInk)
     }
 }

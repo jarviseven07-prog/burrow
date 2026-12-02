@@ -248,10 +248,15 @@ struct BurrowDen: View {
                 let blocks = VStack(alignment: .leading, spacing: BurrowDenMetrics.blockSpacing) {
                     ForEach(notices) { notice in
                         HStack(spacing: 8) {
-                            BurrowSpark()
-                            Text(notice.title).lineLimit(1)
+                            BurrowSpark(still: true)
+                            Text(notice.title)
+                                .foregroundStyle(Burrow.ink)
+                                .lineLimit(1)
                             Spacer()
-                            Text(notice.source).foregroundStyle(Burrow.dim)
+                            Text(notice.source)
+                                .foregroundStyle(Burrow.dim)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                         .font(Burrow.font(Burrow.Size.body, .semibold))
                         .frame(height: BurrowDenMetrics.rowHeight)
